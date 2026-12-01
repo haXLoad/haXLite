@@ -20,7 +20,7 @@
 -- ═══════════════════════════════════════════════════════════════
 -- КОНФИГ — ЗАМЕНИ НА СВОИ RAW-ССЫЛКИ GITHUB
 -- ═══════════════════════════════════════════════════════════════
-local BASE_URL = "https://raw.githubusercontent.com/haXLoad/haXLite/main"
+local BASE_URL = "https://raw.githubusercontent.com/haXLoad/haXLite/main/core/haXlite.lua"
 
 local URLS = {
     gui    = BASE_URL .. "/core/gui.lua",
