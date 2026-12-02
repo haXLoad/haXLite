@@ -1321,8 +1321,78 @@ do
     local c = tCfg:Section("Config Slots", "Right")
     local slotNames = { "Slot 1", "Slot 2", "Slot 3" }
     local slot = c:Segment({ Name = "Слот", Options = slotNames, Default = "Slot 1" })
-    c:Button({ Name = "Save", Callback = function() Notify("Config", slot.Get() .. " — сохранено (демо)", 2) end })
-    c:Button({ Name = "Load", Callback = function() Notify("Config", slot.Get() .. " — загружено (демо)", 2) end })
+
+    local CFG_DIR = "haXLite/"
+    pcall(function() if makefolder then makefolder(CFG_DIR) end end)
+
+    local function encode(t)
+        local parts = {}
+        for k, v in pairs(t) do
+            local val
+            if type(v) == "boolean" then val = tostring(v)
+            elseif type(v) == "number" then val = tostring(v)
+            elseif type(v) == "string" then val = '"'..v..'"' end
+            if val then table.insert(parts, '"'..tostring(k)..'":'..val) end
+        end
+        return "{"..table.concat(parts, ",").."}"
+    end
+
+    local function decode(s)
+        local t = {}
+        for k, v in string.gmatch(s, '"([^"]+)":([^,}]+)') do
+            if v == "true" then t[k] = true
+            elseif v == "false" then t[k] = false
+            elseif tonumber(v) then t[k] = tonumber(v)
+            else t[k] = v:match('"(.*)"') or v end
+        end
+        return t
+    end
+
+    local function collectState()
+        local state = { theme = CurrentTheme }
+        for _, sec in ipairs(allSections) do
+            for _, item in ipairs(sec.items) do
+                if item.obj and item.obj.Get then
+                    state[item.key] = item.obj.Get()
+                end
+            end
+        end
+        return state
+    end
+
+    local function applyState(state)
+        if state.theme and Themes[state.theme] then applyTheme(state.theme) end
+        for _, sec in ipairs(allSections) do
+            for _, item in ipairs(sec.items) do
+                if item.obj and item.obj.Set and state[item.key] ~= nil then
+                    pcall(function() item.obj.Set(state[item.key]) end)
+                end
+            end
+        end
+    end
+
+    local function slotFile(name)
+        return CFG_DIR .. name:gsub(" ", "_") .. ".json"
+    end
+
+    c:Button({ Name = "Save", Callback = function()
+        local name = slot.Get()
+        if not writefile then Notify("Config", "writefile недоступен", 2) return end
+        local ok = pcall(writefile, slotFile(name), encode(collectState()))
+        Notify("Config", ok and name.." — сохранено ✓" or "Ошибка сохранения", 2)
+    end })
+
+    c:Button({ Name = "Load", Callback = function()
+        local name = slot.Get()
+        if not readfile then Notify("Config", "readfile недоступен", 2) return end
+        local ok, data = pcall(readfile, slotFile(name))
+        if ok and data and data ~= "" then
+            applyState(decode(data))
+            Notify("Config", name.." — загружено ✓", 2)
+        else
+            Notify("Config", name.." — файл не найден", 2, C(255,170,40))
+        end
+    end })
 
     local d = tCfg:Section("About", "Right")
     d:Info("Версия", "v" .. VERSION)
