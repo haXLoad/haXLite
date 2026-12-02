@@ -1201,6 +1201,115 @@ do
     b:Input({ Name = "Config Name", Icon = "CN", Placeholder = "Введи имя...", Default = "Default", Tip = "Текстовое поле (демо)" })
     b:Toggle({ Name = "Animated Border", Icon = "AB", Desc = "Вращающаяся рамка окна", Default = true, Callback = function(v) MainStroke.Enabled = v end })
 
+        -- ── STAFF DETECT ──────────────────────────────────────────
+    local sd = tCfg:Section("Staff Detect", "Right")
+    local SD_enabled    = false
+    local SD_autoDisable = true
+    local SD_cooldown   = 30
+    local SD_detected   = {}
+
+    local STAFF_NAMES = {
+        ["roblox"] = true, ["builderman"] = true,
+    }
+    local STAFF_PATTERNS = {
+        "%[MOD%]","%[ADMIN%]","%[DEV%]","%[STAFF%]","%[GM%]","moderator","administrator",
+    }
+
+    local GAME_GROUP_ID = nil
+    task.spawn(function()
+        pcall(function()
+            if game.CreatorType == Enum.CreatorType.Group then
+                GAME_GROUP_ID = game.CreatorId
+            end
+        end)
+    end)
+
+    local function sdCheck(player)
+        if player == LP then return false, nil end
+        local name = string.lower(player.Name)
+        local disp = string.lower(player.DisplayName)
+        for pat in pairs(STAFF_NAMES) do
+            if string.find(name, pat, 1, true) then return true, "Имя: "..player.Name end
+        end
+        for _, pat in ipairs(STAFF_PATTERNS) do
+            if string.find(disp, pat) then return true, "DisplayName: "..player.DisplayName end
+        end
+        if GAME_GROUP_ID then
+            local ok, rank = pcall(function() return player:GetRankInGroup(GAME_GROUP_ID) end)
+            if ok and rank >= 200 then return true, "Ранг в группе: "..rank end
+        end
+        return false, nil
+    end
+
+    local function sdAlert(player, reason)
+        local now = os.clock()
+        local uid = player.UserId
+        if SD_detected[uid] and (now - SD_detected[uid]) < SD_cooldown then return end
+        SD_detected[uid] = now
+        Notify("⚠ STAFF: "..player.Name, reason or "?", 5, C(255,50,70))
+        -- красная рамка на 3 секунды
+        local prevColor = StrokeGrad.Color
+        StrokeGrad.Color = ColorSequence.new(C(255,50,70), C(255,100,40))
+        task.delay(3, function() StrokeGrad.Color = prevColor end)
+        if SD_autoDisable then
+            -- выключаем все зарегистрированные Toggle через __lib.CheatRegistry
+            if __lib and __lib.CheatRegistry then
+                __lib.CheatRegistry:DisableAll()
+            end
+            Notify("haXLite", "Все читы отключены", 3, C(255,170,40))
+        end
+    end
+
+    local sdConn = nil
+    local function sdStart()
+        for _, p in ipairs(Players:GetPlayers()) do
+            task.spawn(function()
+                local ok, reason = sdCheck(p)
+                if ok then sdAlert(p, reason) end
+            end)
+        end
+        sdConn = Players.PlayerAdded:Connect(function(p)
+            task.wait(2)
+            if not SD_enabled then return end
+            local ok, reason = sdCheck(p)
+            if ok then sdAlert(p, reason) end
+        end)
+    end
+    local function sdStop()
+        if sdConn then sdConn:Disconnect(); sdConn = nil end
+        SD_detected = {}
+    end
+
+    sd:Toggle({ Name = "Staff Detect", Icon = "SD",
+        Desc = "Детект модераторов в сервере",
+        Default = false,
+        Callback = function(v)
+            SD_enabled = v
+            if v then sdStart() else sdStop() end
+            Notify("Staff Detect", v and "Включён" or "Выключён", 2)
+        end
+    })
+    sd:Toggle({ Name = "Auto-disable cheats", Icon = "AD",
+        Desc = "Выкл все читы при детекте",
+        Default = true,
+        Callback = function(v) SD_autoDisable = v end
+    })
+    sd:Button({ Name = "Scan now",
+        Callback = function()
+            if not SD_enabled then Notify("Staff Detect", "Сначала включи", 2) return end
+            local found = 0
+            for _, p in ipairs(Players:GetPlayers()) do
+                local ok, reason = sdCheck(p)
+                if ok then sdAlert(p, reason); found = found + 1 end
+            end
+            if found == 0 then Notify("Staff Detect", "Стафф не найден ✓", 2) end
+        end
+    })
+    sd:Info("Слой 1", "Имена: roblox, builderman + свои")
+    sd:Info("Слой 2", "DisplayName: [MOD][ADMIN][DEV]...")
+    sd:Info("Слой 3", "Ранг в группе ≥200 (авто)")
+    -- ── конец STAFF DETECT ────────────────────────────────────
+   
     local c = tCfg:Section("Config Slots", "Right")
     local slotNames = { "Slot 1", "Slot 2", "Slot 3" }
     local slot = c:Segment({ Name = "Слот", Options = slotNames, Default = "Slot 1" })
