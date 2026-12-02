@@ -1,4 +1,4 @@
--- core/haXlite.lua — haXLite v5 Core Engine
+-- core/haXlite.lua — haXLite v5.1 Core Engine
 -- Модульная архитектура, вкладки, Loader API, темы, анимации.
 
 local Players = game:GetService("Players")
@@ -10,7 +10,7 @@ local LP = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
 local NAME = "haXLite_v5"
-local VERSION = "5.0"
+local VERSION = "5.1"
 
 -- ═══════════════════════════════════════════════════════════════
 -- HOST / CLEANUP
@@ -53,7 +53,6 @@ local Themes = {
 
 local Theme = Themes.Cyan
 local refreshers = {}
-local gradients = {}
 
 local function refreshTheme()
     for _, fn in ipairs(refreshers) do pcall(fn) end
@@ -150,9 +149,6 @@ local ToastHost = new("Frame", {
 
 local function Notify(title, msg, dur, themeName)
     dur = dur or 2.6
-    if themeName and Themes[themeName] then
-        -- временная смена акцента для тоста
-    end
     local wrap = new("Frame", {
         BackgroundTransparency = 1,
         Size = UDim2.fromOffset(250, 46),
@@ -200,6 +196,7 @@ do
     local dragging, startPos, startInput
     local dragArea = new("TextButton", {
         BackgroundTransparency = 1,
+        Text = "", -- убрали дефолтный текст
         Size = UDim2.new(1, 0, 0, 36),
         ZIndex = 10,
     }, Main)
@@ -321,6 +318,17 @@ local function CreateTab(name)
         Page = page,
     }
 
+    function tabObj:Select()
+        if ActiveTab == tabObj then return end
+        for _, t in pairs(Tabs) do
+            t.Page.Visible = false
+            t.Button.BackgroundTransparency = 1
+        end
+        tabObj.Page.Visible = true
+        btn.BackgroundTransparency = 0.8
+        ActiveTab = tabObj
+    end
+
     -- Методы добавления компонентов
     function tabObj:AddToggle(o)
         local row = new("Frame", {
@@ -351,15 +359,16 @@ local function CreateTab(name)
         local hit = new("TextButton", {
             BackgroundTransparency = 1,
             Size = UDim2.fromScale(1, 1),
+            Text = "",
         }, row)
-        hit.Activated:Connect(function()
+        hit.MouseButton1Click:Connect(function()
             state = not state
             tw(track, { BackgroundColor3 = state and Theme.Accent or Theme.Line }, 0.15)
             tw(thumb, { Position = state and UDim2.new(0, 18, 0.5, 0) or UDim2.new(0, 2, 0.5, 0) }, 0.15)
             if o.Callback then o.Callback(state) end
         end)
         return {
-            Set = function(v) if v ~= state then hit:Activated() end end,
+            Set = function(v) if v ~= state then hit:Activated() end end, -- legacy fallback
             Get = function() return state end,
         }
     end
@@ -398,6 +407,7 @@ local function CreateTab(name)
             BackgroundTransparency = 1,
             Position = UDim2.fromOffset(0, 20),
             Size = UDim2.new(1, 0, 0, 20),
+            Text = "",
         }, row)
         hit.InputBegan:Connect(function(i)
             if isPress(i) then
@@ -435,7 +445,7 @@ local function CreateTab(name)
             Position = UDim2.fromOffset(10, 0),
             Size = UDim2.new(1, -20, 1, 0),
         })
-        btn.Activated:Connect(cb)
+        btn.MouseButton1Click:Connect(cb)
         return btn
     end
 
@@ -457,6 +467,7 @@ local function CreateTab(name)
             Position = UDim2.new(1, -8, 0.5, 0),
             Size = UDim2.fromOffset(90, 24),
             BackgroundColor3 = Theme.Panel,
+            Text = "",
         }, row)
         corner(btn, 6)
         local lbl = text(btn, cur, 10, "Accent", F.Bold, {
@@ -465,7 +476,7 @@ local function CreateTab(name)
         })
         local idx = 1
         for i, v in ipairs(o.Options) do if v == cur then idx = i break end end
-        btn.Activated:Connect(function()
+        btn.MouseButton1Click:Connect(function()
             idx = idx + 1
             if idx > #o.Options then idx = 1 end
             cur = o.Options[idx]
@@ -484,15 +495,8 @@ local function CreateTab(name)
     end
 
     -- Переключение
-    btn.Activated:Connect(function()
-        if ActiveTab == tabObj then return end
-        for _, t in pairs(Tabs) do
-            t.Page.Visible = false
-            t.Button.BackgroundTransparency = 1
-        end
-        tabObj.Page.Visible = true
-        btn.BackgroundTransparency = 0.8
-        ActiveTab = tabObj
+    btn.MouseButton1Click:Connect(function()
+        tabObj:Select()
     end)
 
     Tabs[name] = tabObj
@@ -503,12 +507,10 @@ end
 for _, name in ipairs({ "Aim", "ESP", "Visual", "Move", "Radar", "Favorites", "Settings" }) do
     CreateTab(name)
 end
+
 -- Активируем первую
 if Tabs["Aim"] then
-    Tabs["Aim"].Button:Activated()
-    Tabs["Aim"].Page.Visible = true
-    Tabs["Aim"].Button.BackgroundTransparency = 0.8
-    ActiveTab = Tabs["Aim"]
+    Tabs["Aim"]:Select()
 end
 
 -- ═══════════════════════════════════════════════════════════════
