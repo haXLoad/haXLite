@@ -1,6 +1,6 @@
 --[[
 ╔══════════════════════════════════════════════════════════════════╗
-║  haXLite v4.0 — GUI ONLY (UI Preview)                            ║
+║  haXLite v4.3 — GUI ONLY (UI Preview)                            ║
 ║  Delta Executor · Android · Landscape / Wide layout              ║
 ║                                                                  ║
 ║  • Только интерфейс — НИКАКИХ рабочих функций внутри.            ║
