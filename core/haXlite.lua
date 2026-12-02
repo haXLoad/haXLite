@@ -540,7 +540,6 @@ function Sec:Toggle(o)
         if row:GetAttribute("tipHold") then return end
         apply(not state)
     end)
-    -- сохраняем obj в items для Config системы
     self.items[#self.items].obj = obj
     return obj
 end
@@ -600,7 +599,9 @@ function Sec:Slider(o)
     UIS.InputChanged:Connect(function(i)
         if dragging and isMove(i) then setFromX(i.Position.X) end
     end)
-    return { Set = function(v) val = math.clamp(v, min, max); render(true) end, Get = function() return val end }
+    local ctrl = { Set = function(v) val = math.clamp(v, min, max); render(true) end, Get = function() return val end }
+    self.items[#self.items].obj = ctrl
+    return ctrl
 end
 
 function Sec:Dropdown(o)
@@ -646,13 +647,9 @@ function Sec:Dropdown(o)
         tw(row, { Size = UDim2.new(1, 0, 0, open and fullH or 38) }, 0.22)
         tw(arrow, { Rotation = open and 180 or 0 }, 0.2)
     end)
-    local ctrl = { Set = function(v) val=math.clamp(v,min,max); render(true) end, Get = function() return val end }
-    self.items[#self.items].obj = ctrl
-    return ctrl
     local ctrl = { Get = function() return cur end }
     self.items[#self.items].obj = ctrl
     return ctrl
-    return { Get = function() return cur end }
 end
 
 function Sec:Segment(o)
@@ -1209,190 +1206,11 @@ do
     b:Input({ Name = "Config Name", Icon = "CN", Placeholder = "Введи имя...", Default = "Default", Tip = "Текстовое поле (демо)" })
     b:Toggle({ Name = "Animated Border", Icon = "AB", Desc = "Вращающаяся рамка окна", Default = true, Callback = function(v) MainStroke.Enabled = v end })
 
-        -- ── STAFF DETECT ──────────────────────────────────────────
-    local sd = tCfg:Section("Staff Detect", "Right")
-    local SD_enabled    = false
-    local SD_autoDisable = true
-    local SD_cooldown   = 30
-    local SD_detected   = {}
-
-    local STAFF_NAMES = {
-        ["roblox"] = true, ["builderman"] = true,
-    }
-    local STAFF_PATTERNS = {
-        "%[MOD%]","%[ADMIN%]","%[DEV%]","%[STAFF%]","%[GM%]","moderator","administrator",
-    }
-
-    local GAME_GROUP_ID = nil
-    task.spawn(function()
-        pcall(function()
-            if game.CreatorType == Enum.CreatorType.Group then
-                GAME_GROUP_ID = game.CreatorId
-            end
-        end)
-    end)
-
-    local function sdCheck(player)
-        if player == LP then return false, nil end
-        local name = string.lower(player.Name)
-        local disp = string.lower(player.DisplayName)
-        for pat in pairs(STAFF_NAMES) do
-            if string.find(name, pat, 1, true) then return true, "Имя: "..player.Name end
-        end
-        for _, pat in ipairs(STAFF_PATTERNS) do
-            if string.find(disp, pat) then return true, "DisplayName: "..player.DisplayName end
-        end
-        if GAME_GROUP_ID then
-            local ok, rank = pcall(function() return player:GetRankInGroup(GAME_GROUP_ID) end)
-            if ok and rank >= 200 then return true, "Ранг в группе: "..rank end
-        end
-        return false, nil
-    end
-
-    local function sdAlert(player, reason)
-        local now = os.clock()
-        local uid = player.UserId
-        if SD_detected[uid] and (now - SD_detected[uid]) < SD_cooldown then return end
-        SD_detected[uid] = now
-        Notify("⚠ STAFF: "..player.Name, reason or "?", 5, C(255,50,70))
-        -- красная рамка на 3 секунды
-        local prevColor = StrokeGrad.Color
-        StrokeGrad.Color = ColorSequence.new(C(255,50,70), C(255,100,40))
-        task.delay(3, function() StrokeGrad.Color = prevColor end)
-        if SD_autoDisable then
-            -- выключаем все зарегистрированные Toggle через __lib.CheatRegistry
-            if __lib and __lib.CheatRegistry then
-                __lib.CheatRegistry:DisableAll()
-            end
-            Notify("haXLite", "Все читы отключены", 3, C(255,170,40))
-        end
-    end
-
-    local sdConn = nil
-    local function sdStart()
-        for _, p in ipairs(Players:GetPlayers()) do
-            task.spawn(function()
-                local ok, reason = sdCheck(p)
-                if ok then sdAlert(p, reason) end
-            end)
-        end
-        sdConn = Players.PlayerAdded:Connect(function(p)
-            task.wait(2)
-            if not SD_enabled then return end
-            local ok, reason = sdCheck(p)
-            if ok then sdAlert(p, reason) end
-        end)
-    end
-    local function sdStop()
-        if sdConn then sdConn:Disconnect(); sdConn = nil end
-        SD_detected = {}
-    end
-
-    sd:Toggle({ Name = "Staff Detect", Icon = "SD",
-        Desc = "Детект модераторов в сервере",
-        Default = false,
-        Callback = function(v)
-            SD_enabled = v
-            if v then sdStart() else sdStop() end
-            Notify("Staff Detect", v and "Включён" or "Выключён", 2)
-        end
-    })
-    sd:Toggle({ Name = "Auto-disable cheats", Icon = "AD",
-        Desc = "Выкл все читы при детекте",
-        Default = true,
-        Callback = function(v) SD_autoDisable = v end
-    })
-    sd:Button({ Name = "Scan now",
-        Callback = function()
-            if not SD_enabled then Notify("Staff Detect", "Сначала включи", 2) return end
-            local found = 0
-            for _, p in ipairs(Players:GetPlayers()) do
-                local ok, reason = sdCheck(p)
-                if ok then sdAlert(p, reason); found = found + 1 end
-            end
-            if found == 0 then Notify("Staff Detect", "Стафф не найден ✓", 2) end
-        end
-    })
-    sd:Info("Слой 1", "Имена: roblox, builderman + свои")
-    sd:Info("Слой 2", "DisplayName: [MOD][ADMIN][DEV]...")
-    sd:Info("Слой 3", "Ранг в группе ≥200 (авто)")
-    -- ── конец STAFF DETECT ────────────────────────────────────
-   
     local c = tCfg:Section("Config Slots", "Right")
     local slotNames = { "Slot 1", "Slot 2", "Slot 3" }
     local slot = c:Segment({ Name = "Слот", Options = slotNames, Default = "Slot 1" })
-
-    local CFG_DIR = "haXLite/"
-    pcall(function() if makefolder then makefolder(CFG_DIR) end end)
-
-    local function encode(t)
-        local parts = {}
-        for k, v in pairs(t) do
-            local val
-            if type(v) == "boolean" then val = tostring(v)
-            elseif type(v) == "number" then val = tostring(v)
-            elseif type(v) == "string" then val = '"'..v..'"' end
-            if val then table.insert(parts, '"'..tostring(k)..'":'..val) end
-        end
-        return "{"..table.concat(parts, ",").."}"
-    end
-
-    local function decode(s)
-        local t = {}
-        for k, v in string.gmatch(s, '"([^"]+)":([^,}]+)') do
-            if v == "true" then t[k] = true
-            elseif v == "false" then t[k] = false
-            elseif tonumber(v) then t[k] = tonumber(v)
-            else t[k] = v:match('"(.*)"') or v end
-        end
-        return t
-    end
-
-    local function collectState()
-        local state = { theme = CurrentTheme }
-        for _, sec in ipairs(allSections) do
-            for _, item in ipairs(sec.items) do
-                if item.obj and item.obj.Get then
-                    state[item.key] = item.obj.Get()
-                end
-            end
-        end
-        return state
-    end
-
-    local function applyState(state)
-        if state.theme and Themes[state.theme] then applyTheme(state.theme) end
-        for _, sec in ipairs(allSections) do
-            for _, item in ipairs(sec.items) do
-                if item.obj and item.obj.Set and state[item.key] ~= nil then
-                    pcall(function() item.obj.Set(state[item.key]) end)
-                end
-            end
-        end
-    end
-
-    local function slotFile(name)
-        return CFG_DIR .. name:gsub(" ", "_") .. ".json"
-    end
-
-    c:Button({ Name = "Save", Callback = function()
-        local name = slot.Get()
-        if not writefile then Notify("Config", "writefile недоступен", 2) return end
-        local ok = pcall(writefile, slotFile(name), encode(collectState()))
-        Notify("Config", ok and name.." — сохранено ✓" or "Ошибка сохранения", 2)
-    end })
-
-    c:Button({ Name = "Load", Callback = function()
-        local name = slot.Get()
-        if not readfile then Notify("Config", "readfile недоступен", 2) return end
-        local ok, data = pcall(readfile, slotFile(name))
-        if ok and data and data ~= "" then
-            applyState(decode(data))
-            Notify("Config", name.." — загружено ✓", 2)
-        else
-            Notify("Config", name.." — файл не найден", 2, C(255,170,40))
-        end
-    end })
+    c:Button({ Name = "Save", Callback = function() Notify("Config", slot.Get() .. " — сохранено (демо)", 2) end })
+    c:Button({ Name = "Load", Callback = function() Notify("Config", slot.Get() .. " — загружено (демо)", 2) end })
 
     local d = tCfg:Section("About", "Right")
     d:Info("Версия", "v" .. VERSION)
