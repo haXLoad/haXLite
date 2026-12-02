@@ -81,11 +81,7 @@ local function loadModule(m)
     else
         failed[m.name] = result
         warn("[haXLite] Не удалось загрузить " .. m.name .. ":\n" .. tostring(result))
-        guiLib.Notify(
-            "Ошибка модуля",
-            m.name .. " — не загружен",
-            3,
-            Color3.fromRGB(255, 70, 90)
+        guiLib.Notify("Ошибка модуля", m.name .. " — не загружен", 3, "Crimson")
         )
     end
 end
@@ -109,11 +105,7 @@ task.spawn(function()
     if nFail == 0 then
         guiLib.Notify("haXLite v5", "Все модули загружены ✓", 3)
     else
-        guiLib.Notify(
-            "haXLite v5",
-            "Загружено с ошибками: " .. nFail .. " модул(ей) пропущено",
-            4,
-            Color3.fromRGB(255, 170, 40)
+        guiLib.Notify("haXLite v5", "Загружено с ошибками: " .. nFail .. " модул(ей) пропущено", 4, "Gold")
         )
     end
 end)
