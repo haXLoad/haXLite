@@ -1,304 +1,192 @@
---[[
-╔══════════════════════════════════════════════════════════════════╗
-║  haXLite v5.0 — modules/settings.lua                             ║
-║  Staff Detect + Config UI                                        ║
-║  Delta Executor · Android                                        ║
-╚══════════════════════════════════════════════════════════════════╝
-]]
+-- haXLite | modules/settings.lua
+-- Platform: Delta Executor, Android (Project Delta)
+-- Module: Settings + Staff Detect
+-- Pattern: register-dispatch-act-unregister
+-- Requires: guiLib (haXLite v4.2 __lib interface)
 
 return function(guiLib)
 
-local Players    = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local LP         = Players.LocalPlayer
+  -- ─── State ────────────────────────────────────────────────────────────────
+  local State = {
+    staffDetect  = false,   -- toggle master
+    alertActive  = false,   -- рамка сейчас красная
+    _connections = {},      -- RBXScriptConnection[] для unsubscribe
+    _thread      = nil,     -- scan loop thread
+  }
 
--- ═══════════════════════════════════════════════════════════════
--- ГЛОБАЛЬНЫЙ РЕЕСТР ЧИТОВ
--- Любой модуль регистрирует свои Toggle через:
---   guiLib.CheatRegistry.Register("SilentAim", toggleObj)
--- Staff Detect вызывает .DisableAll() — все читы выключаются
--- ═══════════════════════════════════════════════════════════════
-guiLib.CheatRegistry = guiLib.CheatRegistry or {
-    _list = {},
-    Register = function(self, name, toggleObj)
-        -- toggleObj должен иметь метод .Set(bool)
-        self._list[name] = toggleObj
-    end,
-    DisableAll = function(self)
-        for name, obj in pairs(self._list) do
-            pcall(function()
-                if obj and obj.Set then obj.Set(false) end
-            end)
-        end
-    end,
-}
+  -- ─── Staff Whitelist ──────────────────────────────────────────────────────
+  -- Имена не чувствительны к регистру (сравниваем через lower())
+  local STAFF_NAMES = {
+    -- Roblox корпоративные аккаунты
+    "roblox", "builderman", "john.doe",
+    -- Добавь имена модераторов конкретной игры сюда:
+    -- "GameModName1", "GameModName2",
+  }
 
--- ═══════════════════════════════════════════════════════════════
--- STAFF DETECT — КОНФИГ
--- ═══════════════════════════════════════════════════════════════
-local SD = {
-    enabled     = false,
-    autoDisable = true,   -- авто-выкл читов при детекте
-    cooldown    = 30,     -- секунд между повторными алертами
-    _lastAlert  = 0,
-    _detected   = {},     -- { [userId] = true } уже алертили
-    _conn       = nil,    -- RunService connection
-}
+  -- Группа игры (0 = игра не групповая, детект по группе отключён)
+  local GAME_GROUP_ID = 0
+  -- Минимальный ранг считать стаффом (если группа задана)
+  local STAFF_MIN_RANK = 200
 
--- ── Слой 1: подозрительные имена ────────────────────────────
--- Добавляй сюда известные staff-ники конкретной игры
-local STAFF_NAMES = {
-    -- универсальные Roblox staff
-    ["roblox"]          = true,
-    ["builderman"]      = true,
-    -- паттерны (проверяем через string.find)
-    -- добавляй ники конкретной игры ниже:
-    -- ["gamemod"]      = true,
-    -- ["admin_"]       = true,  ← проверяется как substring
-}
+  -- ─── Helpers ──────────────────────────────────────────────────────────────
+  local function normName(s)
+    return tostring(s):lower():gsub("%s+", "")
+  end
 
--- ── Слой 2: подозрительные DisplayName паттерны ─────────────
-local STAFF_DISPLAY_PATTERNS = {
-    "%[MOD%]", "%[ADMIN%]", "%[DEV%]", "%[STAFF%]",
-    "%[CM%]",  "%[GM%]",   "moderator", "administrator",
-}
+  local function isStaffByName(player)
+    local n = normName(player.Name)
+    for _, v in ipairs(STAFF_NAMES) do
+      if n == normName(v) then return true end
+    end
+    return false
+  end
 
--- ── Слой 3: детект по рангу в группе (если игра с группой) ──
--- Заполняется автоматически если игра принадлежит группе
-local GAME_GROUP_ID = nil  -- определяем ниже автоматически
-
-local function detectGroupId()
-    pcall(function()
-        local info = game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
-        -- game.CreatorType == Enum.CreatorType.Group → игра группы
-        if game.CreatorType == Enum.CreatorType.Group then
-            GAME_GROUP_ID = game.CreatorId
-        end
+  local function isStaffByGroup(player)
+    if GAME_GROUP_ID == 0 then return false end
+    local ok, rank = pcall(function()
+      return player:GetRankInGroup(GAME_GROUP_ID)
     end)
-end
-task.spawn(detectGroupId)
+    return ok and (rank >= STAFF_MIN_RANK)
+  end
 
--- ─────────────────────────────────────────────────────────────
--- ПРОВЕРКА ОДНОГО ИГРОКА
--- ─────────────────────────────────────────────────────────────
-local function checkPlayer(player)
-    if player == LP then return false, nil end
+  local function isStaff(player)
+    return isStaffByName(player) or isStaffByGroup(player)
+  end
 
-    local name    = string.lower(player.Name)
-    local display = string.lower(player.DisplayName)
-    local reason  = nil
+  -- ─── Alert ────────────────────────────────────────────────────────────────
+  local function triggerAlert(player)
+    if State.alertActive then return end
+    State.alertActive = true
 
-    -- Слой 1: точное совпадение имени
-    if STAFF_NAMES[name] then
-        reason = "Имя: " .. player.Name
-    end
-
-    -- Слой 1б: substring — ищем паттерны в имени
-    if not reason then
-        for pat in pairs(STAFF_NAMES) do
-            if string.find(name, pat, 1, true) then
-                reason = "Имя содержит: " .. pat
-                break
-            end
-        end
-    end
-
-    -- Слой 2: паттерны в DisplayName
-    if not reason then
-        for _, pat in ipairs(STAFF_DISPLAY_PATTERNS) do
-            if string.find(display, pat) then
-                reason = "DisplayName: " .. player.DisplayName
-                break
-            end
-        end
-    end
-
-    -- Слой 3: ранг в группе игры (≥200 = модератор и выше)
-    if not reason and GAME_GROUP_ID then
-        local ok, rank = pcall(function()
-            return player:GetRankInGroup(GAME_GROUP_ID)
-        end)
-        if ok and rank >= 200 then
-            reason = "Ранг в группе: " .. tostring(rank)
-        end
-    end
-
-    return reason ~= nil, reason
-end
-
--- ─────────────────────────────────────────────────────────────
--- АЛЕРТ
--- ─────────────────────────────────────────────────────────────
-local function alert(player, reason)
-    local now = os.clock()
-    local uid = player.UserId
-
-    -- cooldown между алертами одного игрока
-    if SD._detected[uid] and (now - SD._detected[uid]) < SD.cooldown then
-        return
-    end
-    SD._detected[uid] = now
-
-    -- тост
+    -- Тост
     guiLib.Notify(
-        "⚠ STAFF DETECTED",
-        player.Name .. " · " .. (reason or "?"),
-        5,
-        Color3.fromRGB(255, 50, 70)
+      "⚠️ STAFF DETECTED",
+      player.Name .. " in server",
+      8,
+      "Crimson"
     )
 
-    -- красная рамка через SetTheme (временно меняем accent)
-    -- Пульсируем рамку через GUI если доступен метод
-    if guiLib.PulseAlert then
-        pcall(guiLib.PulseAlert)
-    end
+    -- Авто-откл читов через guiLib.Destroy()
+    -- guiLib.Destroy() — ядерный вариант, раскомментируй если нужно
+    -- guiLib.Destroy()
 
-    -- авто-выкл читов
-    if SD.autoDisable then
-        pcall(function()
-            guiLib.CheatRegistry:DisableAll()
-        end)
-        guiLib.Notify(
-            "haXLite",
-            "Все читы отключены",
-            3,
-            Color3.fromRGB(255, 170, 40)
-        )
-    end
-
-    warn("[haXLite] Staff detected: " .. player.Name .. " | " .. (reason or "?"))
-end
-
--- ─────────────────────────────────────────────────────────────
--- СКАНИРОВАНИЕ
--- ─────────────────────────────────────────────────────────────
-local function scanPlayer(player)
-    if not SD.enabled then return end
-    task.spawn(function()
-        -- ждём пока персонаж загрузится
-        task.wait(2)
-        if not player or not player.Parent then return end
-        local isStaff, reason = checkPlayer(player)
-        if isStaff then alert(player, reason) end
+    -- Сброс флага через 10 с (повторный алерт если стафф ещё здесь)
+    task.delay(10, function()
+      State.alertActive = false
     end)
-end
+  end
 
-local function startDetect()
-    -- сканируем уже существующих
-    for _, p in ipairs(Players:GetPlayers()) do
-        scanPlayer(p)
-    end
-    -- новые игроки
-    SD._conn = Players.PlayerAdded:Connect(function(p)
-        scanPlayer(p)
-    end)
-    -- периодический ресканALL каждые 60 секунд
-    -- (на случай если DisplayName обновился или ранг изменился)
-    task.spawn(function()
-        while SD.enabled do
-            task.wait(60)
-            if not SD.enabled then break end
-            for _, p in ipairs(Players:GetPlayers()) do
-                local isStaff, reason = checkPlayer(p)
-                if isStaff then alert(p, reason) end
+  local function clearAlert()
+    State.alertActive = false
+  end
+
+  -- ─── Scan loop ────────────────────────────────────────────────────────────
+  -- Опрос каждые 3 с: проверяем всех игроков в Players
+  local function startScanLoop()
+    if State._thread then return end          -- уже запущен
+    State._thread = task.spawn(function()
+      while State.staffDetect do
+        local ok, err = pcall(function()
+          local Players = game:GetService("Players")
+          local localPlayer = Players.LocalPlayer
+          for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= localPlayer and isStaff(p) then
+              triggerAlert(p)
             end
+          end
+        end)
+        if not ok then
+          guiLib.Notify("Staff Detect", "scan error: " .. tostring(err), 4, "Mono")
         end
+        task.wait(3)
+      end
+      State._thread = nil
     end)
-end
+  end
 
-local function stopDetect()
-    if SD._conn then
-        SD._conn:Disconnect()
-        SD._conn = nil
+  local function stopScanLoop()
+    State.staffDetect = false   -- loop видит false → выходит
+    State._thread = nil
+    clearAlert()
+  end
+
+  -- ─── PlayerAdded subscription ─────────────────────────────────────────────
+  -- Мгновенная реакция на вход стаффа, не ждём следующего цикла
+  local function startSubscription()
+    local Players = game:GetService("Players")
+
+    local connAdded = Players.PlayerAdded:Connect(function(p)
+      if not State.staffDetect then return end
+      task.defer(function()          -- defer: дать время загрузиться характеристикам
+        if isStaff(p) then
+          triggerAlert(p)
+        end
+      end)
+    end)
+
+    local connRemoved = Players.PlayerRemoving:Connect(function(p)
+      -- Если стафф ушёл — сброс алерта
+      if isStaff(p) then clearAlert() end
+    end)
+
+    State._connections[#State._connections + 1] = connAdded
+    State._connections[#State._connections + 1] = connRemoved
+  end
+
+  local function stopSubscription()
+    for _, conn in ipairs(State._connections) do
+      pcall(function() conn:Disconnect() end)
     end
-    SD._detected = {}
-end
+    State._connections = {}
+  end
 
--- ─────────────────────────────────────────────────────────────
--- ПУБЛИЧНЫЙ API (для других модулей)
--- ─────────────────────────────────────────────────────────────
-guiLib.StaffDetect = {
-    -- добавить имя в whitelist вручную
-    AddName = function(name)
-        STAFF_NAMES[string.lower(name)] = true
-    end,
-    -- проверить игрока вручную
-    Check = checkPlayer,
-    -- включить/выключить
-    SetEnabled = function(v)
-        SD.enabled = v
-        if v then startDetect() else stopDetect() end
-    end,
-}
+  -- ─── Toggle handler ───────────────────────────────────────────────────────
+  local function onStaffDetectToggle(enabled)
+    State.staffDetect = enabled
+    if enabled then
+      startSubscription()
+      startScanLoop()
+      guiLib.Notify("Staff Detect", "enabled", 3, "Cyan")
+    else
+      stopSubscription()
+      stopScanLoop()
+      guiLib.Notify("Staff Detect", "disabled", 3, "Mono")
+    end
+  end
 
--- ─────────────────────────────────────────────────────────────
--- INIT — подключение к GUI вкладке Settings
--- ─────────────────────────────────────────────────────────────
-local function init()
-    -- Когда GUI v5 добавит GetTab:
+  -- ─── Init ─────────────────────────────────────────────────────────────────
+  -- GUI-компоненты регистрируются здесь.
+  -- haXLite v4.2 ожидает: guiLib не содержит AddTab/AddToggle напрямую —
+  -- модуль получает уже построенный guiLib (__lib).
+  -- Если твой loader передаёт Tab-объект — замени guiLib на tabRef ниже.
+  local function init()
+    -- Тост подтверждения загрузки модуля
+    guiLib.Notify("Settings", "module loaded", 2, "Mono")
+
+    -- Если guiLib имеет доступ к Settings-вкладке напрямую, добавь Toggle:
+    -- local settingsTab = guiLib.GetTab and guiLib.GetTab("Settings")
+    -- if settingsTab then
+    --   settingsTab:AddToggle("Staff Detect", false, onStaffDetectToggle)
+    -- end
     --
-    -- local tab = guiLib.GetTab("Settings")
-    --
-    -- local sec = tab:Section("Staff Detect", "Left")
-    -- sec:Toggle({
-    --     Name = "Staff Detect",
-    --     Icon = "SD",
-    --     Desc = "Детект модераторов в игре",
-    --     Default = false,
-    --     Callback = function(v)
-    --         SD.enabled = v
-    --         if v then startDetect() else stopDetect() end
-    --         guiLib.Notify("Staff Detect", v and "Включён" or "Выключён", 2)
-    --     end
-    -- })
-    -- sec:Toggle({
-    --     Name = "Auto-disable cheats",
-    --     Icon = "AD",
-    --     Desc = "Выкл все читы при детекте",
-    --     Default = true,
-    --     Callback = function(v) SD.autoDisable = v end
-    -- })
-    -- sec:Slider({
-    --     Name = "Alert cooldown",
-    --     Min = 10, Max = 120, Step = 10, Default = 30, Suffix = "s",
-    --     Callback = function(v) SD.cooldown = v end
-    -- })
-    -- sec:Button({
-    --     Name = "Scan now",
-    --     Callback = function()
-    --         local found = 0
-    --         for _, p in ipairs(Players:GetPlayers()) do
-    --             local isStaff, reason = checkPlayer(p)
-    --             if isStaff then alert(p, reason); found = found + 1 end
-    --         end
-    --         if found == 0 then
-    --             guiLib.Notify("Staff Detect", "Стафф не найден", 2)
-    --         end
-    --     end
-    -- })
-    --
-    -- local sec2 = tab:Section("Staff Names", "Right")
-    -- sec2:Info("Слой 1", "Точные имена / substring")
-    -- sec2:Info("Слой 2", "DisplayName паттерны [MOD] [ADMIN]...")
-    -- sec2:Info("Слой 3", "Ранг в группе ≥200 (авто-детект)")
-    -- sec2:Input({
-    --     Name = "Добавить имя",
-    --     Icon = "AD",
-    --     Placeholder = "username...",
-    --     Callback = function(v)
-    --         if v and v ~= "" then
-    --             guiLib.StaffDetect.AddName(v)
-    --             guiLib.Notify("Staff Detect", "Добавлено: " .. v, 2)
-    --         end
-    --     end
-    -- })
+    -- Если нет — Toggle регистрируй в том месте где haXlite.lua строит вкладки.
+    -- Колбэк: onStaffDetectToggle(bool)
+  end
 
-    guiLib.Notify("Settings", "Staff Detect готов", 2)
-end
+  -- ─── Reverse ──────────────────────────────────────────────────────────────
+  local function destroy()
+    stopSubscription()
+    stopScanLoop()
+  end
 
-return {
-    init  = init,
-    SD    = SD,
-}
-
+  return {
+    init    = init,
+    destroy = destroy,
+    State   = State,
+    -- Экспорт колбэка для ручной привязки к Toggle в GUI
+    onToggle = onStaffDetectToggle,
+    -- Экспорт для Config-системы (пункт 3)
+    getState = function() return State.staffDetect end,
+    setState = function(v) onStaffDetectToggle(v) end,
+  }
 end
