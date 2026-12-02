@@ -540,6 +540,8 @@ function Sec:Toggle(o)
         if row:GetAttribute("tipHold") then return end
         apply(not state)
     end)
+    -- сохраняем obj в items для Config системы
+    self.items[#self.items].obj = obj
     return obj
 end
 
@@ -644,6 +646,12 @@ function Sec:Dropdown(o)
         tw(row, { Size = UDim2.new(1, 0, 0, open and fullH or 38) }, 0.22)
         tw(arrow, { Rotation = open and 180 or 0 }, 0.2)
     end)
+    local ctrl = { Set = function(v) val=math.clamp(v,min,max); render(true) end, Get = function() return val end }
+    self.items[#self.items].obj = ctrl
+    return ctrl
+    local ctrl = { Get = function() return cur end }
+    self.items[#self.items].obj = ctrl
+    return ctrl
     return { Get = function() return cur end }
 end
 
