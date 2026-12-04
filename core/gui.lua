@@ -32,7 +32,7 @@ _G._hax    = _hax
 -- ═══════════════════════════════════════════════════════════════════════
 -- MODULE CONFIG  ← единственное место, которое правишь при смене репо
 -- ═══════════════════════════════════════════════════════════════════════
-local RAW_BASE = "https://raw.githubusercontent.com/haXLoad/haXLite/main/core/"
+local RAW_BASE = "https://raw.githubusercontent.com/haXLoad/haXLite/refs/heads/main/core/"
 local MODULES  = { "aim", "esp", "misc" }   -- порядок = порядок вкладок
 
 -- ═══════════════════════════════════════════════════════════════════════
