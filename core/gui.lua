@@ -1,15 +1,25 @@
 --[[
 ╔══════════════════════════════════════════════════════════════════╗
-║  haXLite v4.5 — GUI ENGINE                                       ║
+║  haXLite v6.0 — ULTIMATE GUI ENGINE                                       ║
 ║  Delta Executor · Android · Landscape / Wide layout              ║
 ║                                                                  ║
-║  Изменения v4.5 (против v4.4):                                   ║
+║  v6.0:                                                            ║
+║    • Callback observers подключаются до создания контролов       ║
+║    • DependsOn работает от UI и API Set()                         ║
+║    • Stepper, Colors и Keybind включены в Config Registry         ║
+║    • Добавлен нативный Keybind с capture / clear / callback       ║
+║    • Все Tween отслеживаются и отменяются при Cleanup             ║
+║    • Старые v4/v5 ScreenGui удаляются при обновлении              ║
+║    • Масштабирование корректнее помещает окно на малых экранах     ║
+║    • Camera replacement и config schema guard                    ║
+║                                                                  ║
+║  Базовые изменения v5.0:                                          ║
 ║    • Единый Destroy/Cleanup: все соединения в реестре,           ║
 ║      destroyed-флаг, идемпотентный вызов                        ║
 ║    • RGB reset: явный возврат темы при выключении каждого канала  ║
 ║    • Theme: обновляет градиенты независимо от Parent             ║
 ║    • Toast: атомичный счётчик, FIFO, очистка при Destroy         ║
-║    • Slider/Stepper: валидация Min/Max/Step/Default              ║
+║    • Slider/Stepper: конечные Min/Max/Step и snap по Step       ║
 ║    • Dropdown/MultiSelect: Set(), валидация, max-height scroll    ║
 ║    • Segment: guard пустого массива                              ║
 ║    • Colors: возвращает Get/Set                                  ║
@@ -18,7 +28,8 @@
 ║    • Все Callback обёрнуты в xpcall с warn traceback             ║
 ║    • Поиск: debounce 120ms, Label/Custom индексированы           ║
 ║    • Highlight при смене темы хранит роль, не Color3             ║
-║    • Config Save/Load — реальный writefile/readfile с pcall      ║
+║    • Config Save/Load — проверка write/read и пользовательские  ║
+║      данные через SetConfigData / GetConfigData                 ║
 ║    • Hotkey RightShift: игнорируется при фокусе TextBox          ║
 ║    • Ping: показывает "—" если недоступен                        ║
 ║    • FPS: EMA-сглаживание                                        ║
@@ -28,13 +39,14 @@
 ║    • RGB Sidebar: обновляет только ActiveTab                     ║
 ║    • RGB Section: throttle 30Hz                                  ║
 ║    • Thumbnail: guard на живой Parent                            ║
-║    • Owner-based cleanup для Tab/Section/controls               ║
+║    • Component Destroy удаляет UI; глобальные соединения        ║
+║      отключаются через общий Cleanup/Destroy                   ║
 ║    • Favorites: guard на отрицательный favCount                  ║
 ║    • __lib возвращает Tab, Notify, SetTheme, Destroy, +helpers   ║
 ╚══════════════════════════════════════════════════════════════════╝
 
 Запуск (в начале любого внешнего скрипта):
-    local lib = loadstring(game:HttpGet("URL/haXLite_v4_5_GUI.lua"))()
+    local lib = loadstring(game:HttpGet("URL/haXLite_v6_0.lua"))()
     local MyTab = lib.Tab("Combat", "⚔")
     local sec   = MyTab:Section("Aimbot", "Left")
     local tog   = sec:Toggle({ Name = "Silent Aim", Default = false, Callback = function(v) ... end })
@@ -56,14 +68,15 @@ local CoreGui      = game:GetService("CoreGui")
 local LP           = Players.LocalPlayer
 local Camera       = workspace.CurrentCamera
 
-local NAME    = "haXLite_v4"
-local VERSION = "4.5"
+local NAME    = "haXLite_v6"
+local VERSION = "6.0"
 
 -- ═══════════════════════════════════════════════════════════════
 -- LIFECYCLE STATE
 -- ═══════════════════════════════════════════════════════════════
 local destroyed    = false
 local connections  = {}   -- реестр всех RBXScriptConnection
+local activeTweens = {}   -- активные Tween, включая декоративные циклы
 
 local function reg(conn)
     if conn then table.insert(connections, conn) end
@@ -73,8 +86,29 @@ end
 local function Cleanup()
     if destroyed then return end
     destroyed = true
+    for tween in pairs(activeTweens) do pcall(function() tween:Cancel() end) end
+    activeTweens = {}
     for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
     connections = {}
+end
+
+-- Если executor предоставляет общий environment, отключаем соединения
+-- предыдущего экземпляра ещё до удаления его ScreenGui.
+local SharedEnv
+pcall(function()
+    if type(getgenv) == "function" then
+        SharedEnv = getgenv()
+    else
+        SharedEnv = _G
+    end
+end)
+local cleanupToken = function() Cleanup() end
+if type(SharedEnv) == "table" then
+    pcall(function()
+        local previous = rawget(SharedEnv, "__HAXLITE_ACTIVE_CLEANUP")
+        if type(previous) == "function" then pcall(previous) end
+        rawset(SharedEnv, "__HAXLITE_ACTIVE_CLEANUP", cleanupToken)
+    end)
 end
 
 -- ═══════════════════════════════════════════════════════════════
@@ -90,10 +124,14 @@ end
 
 local Host = getHost()
 for _, p in ipairs({ Host, CoreGui, LP:FindFirstChild("PlayerGui") }) do
-    pcall(function()
-        local old = p:FindFirstChild(NAME)
-        if old then old:Destroy() end
-    end)
+    if p then
+        for _, guiName in ipairs({ NAME, "haXLite_v5", "haXLite_v4" }) do
+            pcall(function()
+                local old = p:FindFirstChild(guiName)
+                if old then old:Destroy() end
+            end)
+        end
+    end
 end
 
 -- ═══════════════════════════════════════════════════════════════
@@ -170,8 +208,15 @@ end
 
 local function tw(o, props, t, style, dir)
     if not o or not o.Parent then return end
+    if destroyed then return nil end
     local tween = TweenService:Create(o,
         TweenInfo.new(t or 0.2, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), props)
+    activeTweens[tween] = true
+    local completed
+    completed = tween.Completed:Connect(function()
+        activeTweens[tween] = nil
+        if completed then completed:Disconnect() end
+    end)
     tween:Play()
     return tween
 end
@@ -323,10 +368,12 @@ local Scale = Instance.new("UIScale"); Scale.Parent = Body
 local userScale = 1
 local function layout()
     if destroyed then return end
+    Camera = workspace.CurrentCamera or Camera
+    if not Camera then return end
     local vp = Camera.ViewportSize
     local base = math.min(vp.X * 0.72 / DW, vp.Y * 0.78 / DH, 1.4)
     local fit  = math.min(vp.X * 0.97 / DW, vp.Y * 0.95 / DH)
-    local s = math.max(0.5, math.min(math.max(base, 0.5) * userScale, math.max(fit, 0.5)))
+    local s = math.max(0.25, math.min(math.max(base, 0.25) * userScale, fit))
     Scale.Scale = s
     Main.Size = UDim2.fromOffset(DW * s, DH * s)
     -- Clamp позицию при изменении размера
@@ -337,7 +384,44 @@ local function layout()
     Main.Position = UDim2.fromOffset(px, py)
 end
 layout()
-reg(Camera:GetPropertyChangedSignal("ViewportSize"):Connect(layout))
+
+if Camera then reg(Camera:GetPropertyChangedSignal("ViewportSize"):Connect(layout)) end
+reg(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    Camera = workspace.CurrentCamera
+    if Camera then
+        reg(Camera:GetPropertyChangedSignal("ViewportSize"):Connect(layout))
+        layout()
+    end
+end))
+
+-- V6 RESIZE: gesture-based UIScale resizing, preserving the original responsive layout.
+local ResizeGrip = new("TextButton", {
+    Name = "ResizeGrip", AnchorPoint = Vector2.new(1,1),
+    Position = UDim2.new(1,-5,1,-5), Size = UDim2.fromOffset(22,22),
+    BackgroundTransparency = 1, Text = "◢", TextSize = 15,
+    Font = Enum.Font.GothamBold, TextColor3 = Theme.Accent, ZIndex = 80,
+}, Main)
+local resizeActive, resizeStartX, resizeStartY, resizeBase = false, 0, 0, 1
+reg(ResizeGrip.InputBegan:Connect(function(input)
+    if isPress(input) then
+        resizeActive = true
+        resizeStartX, resizeStartY = input.Position.X, input.Position.Y
+        resizeBase = userScale
+        if input.Changed then
+            reg(input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then resizeActive = false end
+            end))
+        end
+    end
+end))
+reg(UIS.InputChanged:Connect(function(input)
+    if resizeActive and isMove(input) then
+        local delta = math.max(input.Position.X - resizeStartX, input.Position.Y - resizeStartY)
+        userScale = math.clamp(resizeBase + delta / math.max(DW, DH), 0.65, 1.35)
+        layout()
+    end
+end))
+
 
 -- ═══════════════════════════════════════════════════════════════
 -- HEADER
@@ -356,7 +440,9 @@ corner(LogoWrap, 8); accentGrad(LogoWrap, 45)
 local LogoStroke = Instance.new("UIStroke")
 LogoStroke.Thickness = 1.5; LogoStroke.Color = Theme.Accent; LogoStroke.Transparency = 0.4
 LogoStroke.Parent = LogoWrap
-TweenService:Create(LogoStroke, TweenInfo.new(1.1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Transparency = 0.85, Thickness = 2.5 }):Play()
+local logoPulseTween = TweenService:Create(LogoStroke, TweenInfo.new(1.1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Transparency = 0.85, Thickness = 2.5 })
+activeTweens[logoPulseTween] = true
+logoPulseTween:Play()
 table.insert(refreshers, function() if LogoStroke.Parent then LogoStroke.Color = Theme.Accent end end)
 text(LogoWrap, "hX", 13, Color3.new(1,1,1), F.Bold, { Size = UDim2.fromScale(1,1), TextXAlignment = Enum.TextXAlignment.Center })
 
@@ -489,9 +575,8 @@ local toastValid  = true   -- сбрасывается при Destroy
 
 local function showOneToast(title, msg, dur, col)
     if not toastValid or destroyed then return end
-    -- атомично резервируем слот
-    toastActive = toastActive + 1
-    dur = dur or 2.6
+    dur = tonumber(dur) or 2.6
+    dur = math.max(0.1, dur)
     col = col or Theme.Accent
 
     local wrap = new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(260, 50) }, ToastHost)
@@ -534,6 +619,7 @@ local function showOneToast(title, msg, dur, col)
         toastActive = math.max(0, toastActive - 1)
         if toastValid and #toastQueue > 0 then
             local nxt = table.remove(toastQueue, 1)
+            toastActive = toastActive + 1 -- резервируем освободившийся слот до запуска
             task.spawn(showOneToast, nxt[1], nxt[2], nxt[3], nxt[4])
         end
     end)
@@ -542,6 +628,7 @@ end
 local function Notify(title, msg, dur, col)
     if not toastValid or destroyed then return end
     if toastActive < MAX_TOASTS then
+        toastActive = toastActive + 1 -- резервируем синхронно до task.spawn
         task.spawn(showOneToast, title, msg, dur, col)
     else
         -- Ограничиваем очередь
@@ -830,11 +917,17 @@ function Sec:Slider(o)
     local min  = tonumber(o.Min) or 0
     local max  = tonumber(o.Max) or 100
     local step = tonumber(o.Step) or 1
-    if max <= min then max = min + 1 end
-    if step <= 0  then step = 1 end
-    if not math.isfinite or (max ~= max) then max = min + 100 end
-
-    local val = math.clamp(tonumber(o.Default) or min, min, max)
+    local function finiteNumber(v)
+        return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+    end
+    if not finiteNumber(min) then min = 0 end
+    if not finiteNumber(max) or max <= min then max = min + 100 end
+    if not finiteNumber(step) or step <= 0 then step = 1 end
+    local function snapValue(v)
+        v = math.clamp(tonumber(v) or min, min, max)
+        return math.clamp(min + math.floor((v - min) / step + 0.5) * step, min, max)
+    end
+    local val = snapValue(o.Default)
     local row = self:_row(50, o.Name, nil, o.Tip)
     text(row, o.Name, 12, "Text", F.Semi, { Position = UDim2.fromOffset(10,5), Size = UDim2.new(1,-90,0,18) })
     local vb = new("Frame", {
@@ -899,11 +992,11 @@ function Sec:Slider(o)
     end))
 
     local function Set(v, silent)
-        v = math.clamp(tonumber(v) or min, min, max)
+        v = snapValue(v)
         val = v; render(true)
         if not silent and o.Callback then safe(o.Callback, val) end
     end
-    return { Get = function() return val end, Set = Set, Destroy = function() if row.Parent then row:Destroy() end end }
+    return { Row = row, Get = function() return val end, Set = Set, Destroy = function() if row.Parent then row:Destroy() end end }
 end
 
 -- ─── Dropdown ────────────────────────────────────────────────
@@ -999,6 +1092,7 @@ function Sec:Dropdown(o)
         end
     end
     return {
+        Row = row,
         Get = function() return cur end,
         Set = Set,
         Destroy = function() if row.Parent then row:Destroy() end end,
@@ -1046,6 +1140,7 @@ function Sec:Segment(o)
     end
     paint(); table.insert(refreshers, paint)
     return {
+        Row = row,
         Get = function() return opts[idx] end,
         Set = function(v, silent)
             for i, name in ipairs(opts) do
@@ -1085,6 +1180,7 @@ function Sec:Colors(o)
         end))
     end
     return {
+        Row = row,
         Get = function() return colors[sel] end,
         Set = function(i, silent)
             i = math.clamp(math.floor(i), 1, #colors)
@@ -1200,9 +1296,87 @@ function Sec:Input(o)
     end))
 
     return {
+        Row = row,
         Get = function() return tb.Text end,
         Set = function(v) tb.Text = tostring(v) end,
         Destroy = function() if row.Parent then row:Destroy() end end,
+    }
+end
+
+-- ─── Keybind ─────────────────────────────────────────────────
+function Sec:Keybind(o)
+    local function normalizeKey(value)
+        if typeof(value) == "EnumItem" and value.EnumType == Enum.KeyCode then
+            return value
+        end
+        if type(value) == "string" and value ~= "" then
+            local ok, item = pcall(function() return Enum.KeyCode[value] end)
+            if ok and item then return item end
+        end
+        return Enum.KeyCode.Unknown
+    end
+
+    local key = normalizeKey(o.Default)
+    local capturing = false
+    local row = self:_row(38, o.Name, o.Desc, o.Tip)
+    badge(row, o.Icon or "K")
+    text(row, o.Name, 12.5, "Text", F.Semi, {
+        Position = UDim2.fromOffset(40,0), Size = UDim2.new(1,-150,1,0),
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    })
+    local keyButton = new("TextButton", {
+        AnchorPoint = Vector2.new(1,0.5), Position = UDim2.new(1,-8,0.5,0),
+        Size = UDim2.fromOffset(94,26), Text = "", AutoButtonColor = false,
+    }, row)
+    bind(keyButton, "BackgroundColor3", "Panel"); corner(keyButton, 7)
+    local keyStroke = stroke(keyButton, "Line", 1, 0.2)
+    local keyLabel = text(keyButton, "", 10.5, "Accent", F.Bold, {
+        Size = UDim2.fromScale(1,1), TextXAlignment = Enum.TextXAlignment.Center,
+    })
+
+    local function render()
+        keyLabel.Text = capturing and "PRESS KEY..." or (key == Enum.KeyCode.Unknown and "NONE" or key.Name)
+        keyStroke.Color = capturing and Theme.Accent or Theme.Line
+    end
+    render()
+
+    local function Set(value, silent)
+        key = normalizeKey(value)
+        capturing = false
+        render()
+        if not silent and o.Callback then safe(o.Callback, key, false) end
+    end
+
+    reg(keyButton.Activated:Connect(function()
+        if destroyed then return end
+        capturing = true
+        render()
+    end))
+    reg(UIS.InputBegan:Connect(function(input, processed)
+        if destroyed then return end
+        if capturing then
+            if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+            if input.KeyCode == Enum.KeyCode.Unknown then return end
+            key = (input.KeyCode == Enum.KeyCode.Escape) and Enum.KeyCode.Unknown or input.KeyCode
+            capturing = false
+            render()
+            if o.Callback then safe(o.Callback, key, false) end
+            return
+        end
+        if not processed and not UIS:GetFocusedTextBox()
+            and key ~= Enum.KeyCode.Unknown and input.KeyCode == key then
+            if o.Callback then safe(o.Callback, key, true) end
+        end
+    end))
+
+    return {
+        Row = row,
+        Get = function() return key end,
+        Set = Set,
+        Destroy = function()
+            capturing = false
+            if row.Parent then row:Destroy() end
+        end,
     }
 end
 
@@ -1211,9 +1385,17 @@ function Sec:Stepper(o)
     local min  = tonumber(o.Min) or 0
     local max  = tonumber(o.Max) or 100
     local step = tonumber(o.Step) or 1
-    if max <= min then max = min + 1 end
-    if step <= 0  then step = 1 end
-    local val = math.clamp(tonumber(o.Default) or min, min, max)
+    local function finiteNumber(v)
+        return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+    end
+    if not finiteNumber(min) then min = 0 end
+    if not finiteNumber(max) or max <= min then max = min + 100 end
+    if not finiteNumber(step) or step <= 0 then step = 1 end
+    local function snapValue(v)
+        v = math.clamp(tonumber(v) or min, min, max)
+        return math.clamp(min + math.floor((v - min) / step + 0.5) * step, min, max)
+    end
+    local val = snapValue(o.Default)
 
     local row = self:_row(36, o.Name, nil, o.Tip)
     badge(row, o.Icon or "#")
@@ -1243,17 +1425,17 @@ function Sec:Stepper(o)
         })
         reg(b.InputBegan:Connect(function(i) if isPress(i) then ripple(b, i.Position) end end))
         reg(b.Activated:Connect(function()
-            val = math.clamp(val + d*step, min, max); render()
+            val = snapValue(val + d*step); render()
             if o.Callback then safe(o.Callback, val) end
         end))
     end
     mk("-", 2, -1); mk("+", 80, 1)
 
     local function Set(v, silent)
-        val = math.clamp(tonumber(v) or min, min, max); render()
+        val = snapValue(v); render()
         if not silent and o.Callback then safe(o.Callback, val) end
     end
-    return { Get = function() return val end, Set = Set, Destroy = function() if row.Parent then row:Destroy() end end }
+    return { Row = row, Get = function() return val end, Set = Set, Destroy = function() if row.Parent then row:Destroy() end end }
 end
 
 -- ─── MultiSelect ─────────────────────────────────────────────
@@ -1437,6 +1619,7 @@ function Sec:ColorPicker(o)
         if not silent and o.Callback then safe(o.Callback, c) end
     end
     return {
+        Row = row,
         Get = function() return Color3.fromHSV(math.clamp(h,0,0.999),s,v) end,
         Set = Set,
         Destroy = function() if row.Parent then row:Destroy() end end,
@@ -1546,7 +1729,7 @@ local function Tab(name, icon)
         table.insert(refreshers, function() if secBorder.Parent then secBorder.BackgroundColor3 = Theme.Accent end end)
         text(head, string.upper(title), 10.5, "Accent", F.Bold, { Position = UDim2.fromOffset(10,0), Size = UDim2.new(1,-10,1,0) })
 
-        local s = setmetatable({ card = card, page = col, items = {}, tab = t }, Sec)
+        local s = setmetatable({ card = card, page = col, items = {}, tab = t, title = title }, Sec)
         table.insert(allSections, s); table.insert(t.sections, s)
         return s
     end
@@ -1586,7 +1769,8 @@ local function applySearch(q)
         local any = false
         for _, it in ipairs(s.items) do
             -- Custom с пустым key — видим всегда
-            local m = (q == "") or (it.key ~= "" and string.find(it.key, q, 1, true) ~= nil)
+            local m = (q == "") or (it.role == "custom" and it.key == "") or
+                (it.key ~= "" and string.find(it.key, q, 1, true) ~= nil)
             if it.row.Parent then it.row.Visible = m end
             if m and q ~= "" then
                 for _, child in ipairs(it.row:GetDescendants()) do
@@ -1652,59 +1836,250 @@ end
 -- ═══════════════════════════════════════════════════════════════
 -- CONFIG  — реальный Save/Load через writefile/readfile
 -- ═══════════════════════════════════════════════════════════════
+local configUserData = {}
+local controlRegistry = {}
+local controlKeyCounts = {}
+local pendingControlState = {}
+
+local function encodeControlValue(value)
+    if typeof(value) == "Color3" then
+        return { __haxType = "Color3", r = value.R, g = value.G, b = value.B }
+    end
+    return value
+end
+
+local function decodeControlValue(value)
+    if type(value) == "table" and value.__haxType == "Color3"
+        and type(value.r) == "number" and type(value.g) == "number" and type(value.b) == "number" then
+        return Color3.new(math.clamp(value.r, 0, 1), math.clamp(value.g, 0, 1), math.clamp(value.b, 0, 1))
+    end
+    return value
+end
+
+local function collectControlState()
+    local state = {}
+    for key, entry in pairs(controlRegistry) do
+        if entry.object and type(entry.object.Get) == "function" then
+            local ok, value = pcall(entry.object.Get)
+            if ok then state[key] = encodeControlValue(value) end
+        end
+    end
+    return state
+end
+
 local function collectState()
-    -- собираем состояние всех контролов из внешних вкладок
-    -- (внешние скрипты могут добавлять свои ключи через __lib.SaveData)
-    local data = { theme = CurrentTheme, rgbSpeed = RGBSpeed, rgbState = RGBState }
+    -- В конфиг входят все зарегистрированные контролы и пользовательские данные.
+    local data = {
+        version = VERSION,
+        schema = 2,
+        theme = CurrentTheme,
+        rgbSpeed = RGBSpeed,
+        rgbState = RGBState,
+        controls = collectControlState(),
+        userData = configUserData,
+    }
     return game:GetService("HttpService"):JSONEncode(data)
 end
 
 local function restoreState(json)
     local ok, data = pcall(function() return game:GetService("HttpService"):JSONDecode(json) end)
     if not ok or type(data) ~= "table" then return false end
-    if data.theme then applyTheme(data.theme) end
-    if type(data.rgbSpeed) == "number" then RGBSpeed = data.rgbSpeed end
+    if data.schema ~= nil and data.schema ~= 2 then
+        warn("[haXLite] Unsupported config schema: " .. tostring(data.schema))
+        return false
+    end
+    if type(data.theme) == "string" and Themes[data.theme] then applyTheme(data.theme) end
+    if type(data.rgbSpeed) == "number" and data.rgbSpeed == data.rgbSpeed then
+        RGBSpeed = math.clamp(data.rgbSpeed, 0.05, 1)
+    end
     if type(data.rgbState) == "table" then
         for k, v in pairs(data.rgbState) do
-            if RGBState[k] ~= nil then RGBState[k] = v == true end
+            if RGBState[k] ~= nil and type(v) == "boolean" then RGBState[k] = v end
         end
+    end
+    if type(data.controls) == "table" then
+        for key, value in pairs(data.controls) do
+            local entry = controlRegistry[key]
+            if entry and entry.object and type(entry.object.Set) == "function" then
+                pcall(entry.object.Set, decodeControlValue(value), true)
+            else
+                pendingControlState[key] = value
+            end
+        end
+    end
+    if type(data.userData) == "table" then
+        configUserData = data.userData
+    else
+        configUserData = {}
     end
     return true
 end
 
-local function cfgPath(slot) return "haXLite_" .. tostring(slot) .. ".json" end
+local function cloneJsonValue(value)
+    local http = game:GetService("HttpService")
+    local okEncode, encoded = pcall(function() return http:JSONEncode(value) end)
+    if not okEncode then return nil, false end
+    local okDecode, decoded = pcall(function() return http:JSONDecode(encoded) end)
+    if not okDecode then return nil, false end
+    return decoded, true
+end
+
+local function setConfigData(key, value)
+    if type(key) ~= "string" or key == "" then return false end
+    local copy, ok = cloneJsonValue(value)
+    if not ok then return false end
+    configUserData[key] = copy
+    return true
+end
+
+local function getConfigData(key)
+    if key == nil then
+        local copy, ok = cloneJsonValue(configUserData)
+        return ok and copy or {}
+    end
+    local copy, ok = cloneJsonValue(configUserData[key])
+    return ok and copy or nil
+end
+
+local function cfgPath(slot)
+    local name = tostring(slot or "1")
+    name = string.gsub(name, "[^%w_%-]", "_")
+    if name == "" then name = "1" end
+    return "haXLite_" .. string.sub(name, 1, 32) .. ".json"
+end
 
 local function saveConfig(slot)
     local path = cfgPath(slot)
-    local json = collectState()
-    local ok, err = pcall(function()
-        if writefile then writefile(path, json) end
-    end)
-    if ok then
-        Notify("Config", "Слот " .. slot .. " — сохранено ✓", 2, Theme.Accent)
-    else
-        Notify("Config", "writefile недоступен", 2, C(255,80,80))
+    if type(writefile) ~= "function" then
+        Notify("Config", "Executor не поддерживает writefile", 2, C(255,80,80))
+        return false
     end
+    local payload = collectState()
+    local ok, err = pcall(function() writefile(path, payload) end)
+    if ok and type(readfile) == "function" then
+        local verifyOk, written = pcall(function() return readfile(path) end)
+        if not verifyOk or written ~= payload then
+            ok = false
+            err = "не удалось проверить записанный файл"
+        end
+    end
+    if ok then
+        Notify("Config", "Слот " .. tostring(slot) .. " — сохранено ✓", 2, Theme.Accent)
+        return true
+    end
+    Notify("Config", "Ошибка сохранения: " .. tostring(err), 3, C(255,80,80))
+    return false
 end
 
 local function loadConfig(slot)
     local path = cfgPath(slot)
-    local ok, json = pcall(function()
-        if readfile then return readfile(path) end
-        return nil
-    end)
-    if ok and json and json ~= "" then
-        if restoreState(json) then
-            Notify("Config", "Слот " .. slot .. " — загружено ✓", 2, Theme.Accent)
-        else
-            Notify("Config", "Файл повреждён", 2, C(255,80,80))
-        end
-    else
-        Notify("Config", "Слот " .. slot .. " — пустой", 2, Theme.Muted)
+    if type(readfile) ~= "function" then
+        Notify("Config", "Executor не поддерживает readfile", 2, C(255,80,80))
+        return false
     end
+    local ok, json = pcall(function() return readfile(path) end)
+    if not ok or type(json) ~= "string" or json == "" then
+        Notify("Config", "Слот " .. slot .. " — файл не найден или недоступен", 2, Theme.Muted)
+        return false
+    end
+    if restoreState(json) then
+        Notify("Config", "Слот " .. slot .. " — загружено ✓", 2, Theme.Accent)
+        return true
+    end
+    Notify("Config", "Файл повреждён или имеет неверный формат", 2, C(255,80,80))
+    return false
 end
 
 -- ═══════════════════════════════════════════════════════════════
+-- V5 CONTROL REGISTRY + STABLE CONFIG KEYS
+-- ═══════════════════════════════════════════════════════════════
+local function registerControl(sec, methodName, options, object, watchers)
+    if type(object) ~= "table" or type(object.Get) ~= "function" or type(object.Set) ~= "function" then
+        return object
+    end
+    local tabName = (sec.tab and sec.tab.name) or "Tab"
+    local sectionName = sec.title or "Section"
+    local controlName = (type(options) == "table" and options.Name) or methodName
+    local base = table.concat({ tabName, sectionName, tostring(controlName) }, "::")
+    controlKeyCounts[base] = (controlKeyCounts[base] or 0) + 1
+    local key = base .. "::" .. tostring(controlKeyCounts[base])
+    controlRegistry[key] = { key = key, object = object, tab = tabName, section = sectionName,
+        name = tostring(controlName), kind = methodName }
+    object.ConfigKey = key
+    object._haxWatchers = watchers or object._haxWatchers or {}
+
+    local function notifyWatchers(value)
+        for watcher in pairs(object._haxWatchers) do
+            local ok, err = pcall(watcher, value)
+            if not ok then warn("[haXLite] DependsOn observer: " .. tostring(err)) end
+        end
+    end
+    object._haxNotify = notifyWatchers
+
+    local originalSet = object.Set
+    object.Set = function(value, silent, ...)
+        local result = originalSet(value, silent, ...)
+        local ok, current = pcall(object.Get)
+        if ok then notifyWatchers(current) end
+        return result
+    end
+
+    function object:DependsOn(source, predicate)
+        if type(source) ~= "table" or type(source.Get) ~= "function" or not self.Row then
+            return self
+        end
+        predicate = predicate or function(value) return value == true end
+        local function update(value)
+            local ok, visible = pcall(predicate, value)
+            if ok and self.Row and self.Row.Parent then self.Row.Visible = visible == true end
+        end
+        source._haxWatchers = source._haxWatchers or {}
+        source._haxWatchers[update] = true
+        local ok, value = pcall(source.Get)
+        if ok then update(value) end
+        return self
+    end
+
+    if pendingControlState[key] ~= nil then
+        local pending = pendingControlState[key]
+        pendingControlState[key] = nil
+        pcall(object.Set, decodeControlValue(pending), true)
+    end
+    return object
+end
+
+-- Callback is wrapped BEFORE component construction. In v5.0 it was replaced
+-- after construction, after the component had already captured the old value.
+for _, methodName in ipairs({ "Toggle", "Slider", "Dropdown", "Segment", "MultiSelect",
+    "Input", "Keybind", "Stepper", "ColorPicker", "Colors" }) do
+    local original = Sec[methodName]
+    if type(original) == "function" then
+        Sec[methodName] = function(self, options, ...)
+            local opts = {}
+            if type(options) == "table" then
+                for k, v in pairs(options) do opts[k] = v end
+            end
+            local object
+            local watchers = {}
+            local userCallback = opts.Callback
+            opts.Callback = function(...)
+                if type(userCallback) == "function" then safe(userCallback, ...) end
+                if object and type(object.Get) == "function" then
+                    local ok, current = pcall(object.Get)
+                    if ok then
+                        for watcher in pairs(watchers) do
+                            local watchOk, watchErr = pcall(watcher, current)
+                            if not watchOk then warn("[haXLite] DependsOn observer: " .. tostring(watchErr)) end
+                        end
+                    end
+                end
+            end
+            object = original(self, opts, ...)
+            return registerControl(self, methodName, opts, object, watchers)
+        end
+    end
+end
+
 -- FAVORITES TAB
 -- ═══════════════════════════════════════════════════════════════
 __stage = "tab_fav"
@@ -1794,8 +2169,15 @@ do
     local rgbSidebarToggle = rgb:Toggle({ Name = "RGB Sidebar Tab", Icon = "R2", Desc = "Радужный активный таб", Default = false,
         Callback = function(vv)
             RGBState.sidebar = vv
-            if not vv and ActiveTab and ActiveTab.accentGradRef and ActiveTab.accentGradRef.Parent then
-                ActiveTab.accentGradRef.Color = ColorSequence.new(Theme.Accent, Theme.Accent2)
+            if not vv then
+                for _, tabObj in ipairs(tabs) do
+                    local grad = tabObj.accentGradRef
+                    if grad then
+                        pcall(function()
+                            grad.Color = ColorSequence.new(Theme.Accent, Theme.Accent2)
+                        end)
+                    end
+                end
             end
         end })
     local rgbDotToggle = rgb:Toggle({ Name = "RGB Section Border", Icon = "R3", Desc = "Радужные бордеры секций", Default = false,
@@ -1831,7 +2213,7 @@ do
     local ab = tCfg:Section("About", "Right")
     ab:Info("Версия",    "v" .. VERSION)
     ab:Info("Платформа", "Delta · Android")
-    ab:Info("Движок",    "haXLite GUI v4.5")
+    ab:Info("Движок",    "haXLite GUI v6.0")
     ab:Button({ Name = "Unload UI", Color = C(255,80,96), Callback = function()
         Notify("haXLite", "Закрытие...", 1)
         task.delay(0.8, function()
@@ -1877,6 +2259,13 @@ end
 draggable(Orb, Orb, function() setOpen(true) end)
 reg(MinBtn.Activated:Connect(function() setOpen(false) end))
 reg(CloseBtn.Activated:Connect(function()
+    if type(SharedEnv) == "table" then
+        pcall(function()
+            if rawget(SharedEnv, "__HAXLITE_ACTIVE_CLEANUP") == cleanupToken then
+                rawset(SharedEnv, "__HAXLITE_ACTIVE_CLEANUP", nil)
+            end
+        end)
+    end
     Cleanup()
     if Root and Root.Parent then Root:Destroy() end
 end))
@@ -1980,7 +2369,9 @@ local spLogo = new("Frame", {
 }, Splash)
 corner(spLogo, 13); accentGrad(spLogo, 45)
 text(spLogo, "hX", 18, Color3.new(1,1,1), F.Bold, { Size = UDim2.fromScale(1,1), TextXAlignment = Enum.TextXAlignment.Center })
-TweenService:Create(spLogo, TweenInfo.new(0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Size = UDim2.fromOffset(50,50) }):Play()
+local splashPulseTween = TweenService:Create(spLogo, TweenInfo.new(0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Size = UDim2.fromOffset(50,50) })
+activeTweens[splashPulseTween] = true
+splashPulseTween:Play()
 text(Splash, "haXLite", 16, "Text", F.Bold, { Position = UDim2.fromOffset(0,74), Size = UDim2.new(1,0,0,20), TextXAlignment = Enum.TextXAlignment.Center })
 local spStatus = text(Splash, "Инициализация...", 10, "Muted", F.Med, { Position = UDim2.fromOffset(0,98), Size = UDim2.new(1,0,0,14), TextXAlignment = Enum.TextXAlignment.Center })
 local spBar = new("Frame", { AnchorPoint = Vector2.new(0.5,0), Position = UDim2.new(0.5,0,0,126), Size = UDim2.fromOffset(220,5) }, Splash)
@@ -2044,7 +2435,15 @@ __lib = {
     Destroy  = function()
         toastValid = false
         toastQueue = {}
+        if searchDebounce then pcall(task.cancel, searchDebounce); searchDebounce = nil end
         Cleanup()
+        if type(SharedEnv) == "table" then
+            pcall(function()
+                if rawget(SharedEnv, "__HAXLITE_ACTIVE_CLEANUP") == cleanupToken then
+                    rawset(SharedEnv, "__HAXLITE_ACTIVE_CLEANUP", nil)
+                end
+            end)
+        end
         if Root and Root.Parent then Root:Destroy() end
     end,
     -- Вспомогательные функции для внешних скриптов
@@ -2060,6 +2459,30 @@ __lib = {
     -- Сохранение / загрузка конфига вручную
     SaveConfig = saveConfig,
     LoadConfig = loadConfig,
+    -- Дополнительные значения для конфигурации внешнего скрипта.
+    SetConfigData = setConfigData,
+    GetConfigData = getConfigData,
+    -- V5: состояние всех контролов, пригодное для собственного Config UI.
+    GetControls = function()
+        local out = {}
+        for key, entry in pairs(controlRegistry) do
+            if entry.object and type(entry.object.Get) == "function" then
+                local ok, value = pcall(entry.object.Get)
+                if ok then
+                    out[#out + 1] = { key = key, tab = entry.tab, section = entry.section,
+                        name = entry.name, kind = entry.kind, value = encodeControlValue(value) }
+                end
+            end
+        end
+        table.sort(out, function(a, b) return a.key < b.key end)
+        return out
+    end,
+    SetControl = function(key, value, silent)
+        local entry = controlRegistry[key]
+        if not entry or not entry.object or type(entry.object.Set) ~= "function" then return false end
+        local ok = pcall(entry.object.Set, decodeControlValue(value), silent == true)
+        return ok
+    end,
 }
 
 end, function(e) return debug.traceback(tostring(e), 2) end)
