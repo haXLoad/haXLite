@@ -1,7 +1,16 @@
 --[[
 ╔══════════════════════════════════════════════════════════════════╗
-║  haXLite v6.0 — ULTIMATE GUI ENGINE                                       ║
+║  haXLite v6.1 — CORE HARDENING                                       ║
 ║  Delta Executor · Android · Landscape / Wide layout              ║
+║                                                                  ║
+║  v6.1 CORE HARDENING:                                             ║
+║    • Registry автоматически очищается при Destroy контролов       ║
+║    • DependsOn поддерживает UnbindDependencies / unsubscribe      ║
+║    • Flag / ID задаёт стабильный ключ конфигурации                ║
+║    • Set API возвращает явный результат успеха / отказа          ║
+║    • Input Numeric validation общая для UI и программного Set     ║
+║    • Colors:Set проверяет входные значения                       ║
+║    • Dropdown корректно хранит кнопки одноимённых опций           ║
 ║                                                                  ║
 ║  v6.0:                                                            ║
 ║    • Callback observers подключаются до создания контролов       ║
@@ -46,7 +55,7 @@
 ╚══════════════════════════════════════════════════════════════════╝
 
 Запуск (в начале любого внешнего скрипта):
-    local lib = loadstring(game:HttpGet("URL/haXLite_v6_0.lua"))()
+    local lib = loadstring(game:HttpGet("URL/haXLite_v6_1.lua"))()
     local MyTab = lib.Tab("Combat", "⚔")
     local sec   = MyTab:Section("Aimbot", "Left")
     local tog   = sec:Toggle({ Name = "Silent Aim", Default = false, Callback = function(v) ... end })
@@ -69,7 +78,7 @@ local LP           = Players.LocalPlayer
 local Camera       = workspace.CurrentCamera
 
 local NAME    = "haXLite_v6"
-local VERSION = "6.0"
+local VERSION = "6.1"
 
 -- ═══════════════════════════════════════════════════════════════
 -- LIFECYCLE STATE
@@ -868,10 +877,11 @@ function Sec:Toggle(o)
 
     local function apply(v, silent)
         v = v and true or false
-        if v == state then return end
+        if v == state then return true end
         state = v; paintToggle(true)
         if not silent and o.Callback then safe(o.Callback, state) end
         for _, fn in pairs(obj.listeners) do safe(fn, state) end
+        return true
     end
     obj.Set = apply
     obj.Get = function() return state end
@@ -995,6 +1005,7 @@ function Sec:Slider(o)
         v = snapValue(v)
         val = v; render(true)
         if not silent and o.Callback then safe(o.Callback, val) end
+        return true
     end
     return { Row = row, Get = function() return val end, Set = Set, Destroy = function() if row.Parent then row:Destroy() end end }
 end
@@ -1047,12 +1058,12 @@ function Sec:Dropdown(o)
     local expandH = ROW_H + LIST_H + 8
 
     local function paint()
-        for name, b in pairs(optBtns) do
-            local on = (name == cur)
+        for _, b in ipairs(optBtns) do
+            local on = (b.name == cur)
             if b.l.Parent then tw(b.l, { TextColor3 = on and Theme.Accent or Theme.Text }, 0.15) end
             if b.f.Parent then tw(b.f, { BackgroundTransparency = on and 0.85 or 1 }, 0.15) end
         end
-        valL.Text = cur
+        valL.Text = tostring(cur)
     end
 
     for _, name in ipairs(opts) do
@@ -1063,7 +1074,7 @@ function Sec:Dropdown(o)
         local l = text(f, name, 11, "Text", F.Med, {
             Position = UDim2.fromOffset(10,0), Size = UDim2.new(1,-10,1,0), ZIndex = 10,
         })
-        optBtns[name] = { f = f, l = l }
+        table.insert(optBtns, { name = name, f = f, l = l })
         reg(f.Activated:Connect(function()
             cur = name; paint()
             open = false
@@ -1087,9 +1098,10 @@ function Sec:Dropdown(o)
             if name == v then
                 cur = v; paint()
                 if not silent and o.Callback then safe(o.Callback, cur) end
-                return
+                return true
             end
         end
+        return false
     end
     return {
         Row = row,
@@ -1149,9 +1161,10 @@ function Sec:Segment(o)
                     tw(pill, { Position = UDim2.new((i-1)/n,2,0,2) }, 0.22, Enum.EasingStyle.Back)
                     paint()
                     if not silent and o.Callback then safe(o.Callback, name) end
-                    return
+                    return true
                 end
             end
+            return false
         end,
         Destroy = function() if row.Parent then row:Destroy() end end,
     }
@@ -1183,10 +1196,14 @@ function Sec:Colors(o)
         Row = row,
         Get = function() return colors[sel] end,
         Set = function(i, silent)
+            i = tonumber(i)
+            if not i or i ~= i or i == math.huge or i == -math.huge then return false end
             i = math.clamp(math.floor(i), 1, #colors)
+            local changed = sel ~= i
             sel = i
             for j, r in ipairs(ring) do if r.Parent then tw(r, { Transparency = (j==sel) and 0 or 1 }, 0.15) end end
-            if not silent and o.Callback then safe(o.Callback, colors[sel]) end
+            if changed and not silent and o.Callback then safe(o.Callback, colors[sel]) end
+            return true
         end,
         Destroy = function() if row.Parent then row:Destroy() end end,
     }
@@ -1267,9 +1284,24 @@ function Sec:Input(o)
     bind(tb, "TextColor3", "Accent"); bind(tb, "PlaceholderColor3", "Muted")
     reg(tb.Focused:Connect(function() bs.Color = Theme.Accent; tw(bs, { Transparency = 0 }, 0.15) end))
 
+    local function normalizeInput(value)
+        local result = tostring(value == nil and "" or value)
+        if not o.Numeric then return result, true end
+        local number = tonumber(result)
+        if not number or number ~= number or number == math.huge or number == -math.huge then
+            local fallback = tostring(o.Default == nil and "" or o.Default)
+            local fallbackNumber = tonumber(fallback)
+            if not fallbackNumber then return fallback, false end
+            number = fallbackNumber
+        end
+        if type(o.Min) == "number" then number = math.max(number, o.Min) end
+        if type(o.Max) == "number" then number = math.min(number, o.Max) end
+        return tostring(number), true
+    end
+
     if o.Numeric then
         reg(tb:GetPropertyChangedSignal("Text"):Connect(function()
-            -- Строгая числовая валидация: знак, цифры, одна точка
+            -- Разрешаем промежуточный ввод: знак, цифры и одну десятичную точку.
             local t = tb.Text
             local clean = string.match(t, "^-?%d*%.?%d*") or ""
             if clean ~= t then
@@ -1282,23 +1314,23 @@ function Sec:Input(o)
 
     reg(tb.FocusLost:Connect(function()
         bs.Color = Theme.Line; tw(bs, { Transparency = 0.2 }, 0.15)
-        if o.Numeric then
-            local n = tonumber(tb.Text)
-            if n then
-                if o.Min then n = math.max(n, o.Min) end
-                if o.Max then n = math.min(n, o.Max) end
-                tb.Text = tostring(n)
-            else
-                tb.Text = tostring(o.Default or "")
-            end
-        end
+        local normalized = normalizeInput(tb.Text)
+        tb.Text = normalized
         if o.Callback then safe(o.Callback, tb.Text) end
     end))
+
+    local function Set(value, silent)
+        local normalized, valid = normalizeInput(value)
+        local changed = tb.Text ~= normalized
+        tb.Text = normalized
+        if changed and not silent and o.Callback then safe(o.Callback, tb.Text) end
+        return valid
+    end
 
     return {
         Row = row,
         Get = function() return tb.Text end,
-        Set = function(v) tb.Text = tostring(v) end,
+        Set = Set,
         Destroy = function() if row.Parent then row:Destroy() end end,
     }
 end
@@ -1345,6 +1377,7 @@ function Sec:Keybind(o)
         capturing = false
         render()
         if not silent and o.Callback then safe(o.Callback, key, false) end
+        return true
     end
 
     reg(keyButton.Activated:Connect(function()
@@ -1434,6 +1467,7 @@ function Sec:Stepper(o)
     local function Set(v, silent)
         val = snapValue(v); render()
         if not silent and o.Callback then safe(o.Callback, val) end
+        return true
     end
     return { Row = row, Get = function() return val end, Set = Set, Destroy = function() if row.Parent then row:Destroy() end end }
 end
@@ -1547,6 +1581,7 @@ function Sec:MultiSelect(o)
         end
         paint()
         if not silent and o.Callback then safe(o.Callback, GetCopy()) end
+        return type(newSel) == "table"
     end
     return { Get = GetCopy, Set = Set, Destroy = function() if row.Parent then row:Destroy() end end }
 end
@@ -1612,11 +1647,12 @@ function Sec:ColorPicker(o)
     render()
 
     local function Set(col, silent)
-        if typeof(col) ~= "Color3" then return end
+        if typeof(col) ~= "Color3" then return false end
         h, s, v = Color3.toHSV(col)
         h = math.clamp(h, 0, 0.999)
         local c = render()
         if not silent and o.Callback then safe(o.Callback, c) end
+        return true
     end
     return {
         Row = row,
@@ -1993,6 +2029,29 @@ end
 -- ═══════════════════════════════════════════════════════════════
 -- V5 CONTROL REGISTRY + STABLE CONFIG KEYS
 -- ═══════════════════════════════════════════════════════════════
+local function unregisterControl(key, object)
+    local entry = controlRegistry[key]
+    if not entry or (object and entry.object ~= object) then return false end
+    local target = entry.object
+    if target then
+        -- Remove every observer this control registered on source controls.
+        for _, dependency in ipairs(target._haxDependencies or {}) do
+            local source = dependency.source
+            if source and source._haxWatchers then
+                source._haxWatchers[dependency.update] = nil
+            end
+        end
+        target._haxDependencies = {}
+
+        -- A destroyed source must stop retaining callbacks from its dependents.
+        target._haxWatchers = {}
+        target._haxNotify = nil
+        target._haxUnregister = nil
+    end
+    controlRegistry[key] = nil
+    return true
+end
+
 local function registerControl(sec, methodName, options, object, watchers)
     if type(object) ~= "table" or type(object.Get) ~= "function" or type(object.Set) ~= "function" then
         return object
@@ -2001,12 +2060,24 @@ local function registerControl(sec, methodName, options, object, watchers)
     local sectionName = sec.title or "Section"
     local controlName = (type(options) == "table" and options.Name) or methodName
     local base = table.concat({ tabName, sectionName, tostring(controlName) }, "::")
-    controlKeyCounts[base] = (controlKeyCounts[base] or 0) + 1
-    local key = base .. "::" .. tostring(controlKeyCounts[base])
+    local explicitFlag = type(options) == "table" and (options.Flag or options.ID) or nil
+    local key
+    if type(explicitFlag) == "string" and explicitFlag ~= "" then
+        key = "flag::" .. explicitFlag
+        if controlRegistry[key] then
+            warn("[haXLite] Duplicate control Flag '" .. explicitFlag .. "'; using generated key")
+            key = nil
+        end
+    end
+    if not key then
+        controlKeyCounts[base] = (controlKeyCounts[base] or 0) + 1
+        key = base .. "::" .. tostring(controlKeyCounts[base])
+    end
     controlRegistry[key] = { key = key, object = object, tab = tabName, section = sectionName,
-        name = tostring(controlName), kind = methodName }
+        name = tostring(controlName), kind = methodName, flag = explicitFlag }
     object.ConfigKey = key
     object._haxWatchers = watchers or object._haxWatchers or {}
+    object._haxDependencies = {}
 
     local function notifyWatchers(value)
         for watcher in pairs(object._haxWatchers) do
@@ -2018,10 +2089,39 @@ local function registerControl(sec, methodName, options, object, watchers)
 
     local originalSet = object.Set
     object.Set = function(value, silent, ...)
-        local result = originalSet(value, silent, ...)
-        local ok, current = pcall(object.Get)
-        if ok then notifyWatchers(current) end
-        return result
+        local ok, result = pcall(originalSet, value, silent, ...)
+        if not ok then
+            warn("[haXLite] " .. tostring(methodName) .. ".Set: " .. tostring(result))
+            return false
+        end
+        local getOk, current = pcall(object.Get)
+        if getOk then notifyWatchers(current) end
+        if result == false then return false end
+        return true
+    end
+
+    local originalDestroy = object.Destroy
+    object._haxUnregister = function() return unregisterControl(key, object) end
+    object.Destroy = function(...)
+        if object._haxDestroyed then return end
+        object._haxDestroyed = true
+        if type(originalDestroy) == "function" then
+            pcall(originalDestroy, ...)
+        elseif object.Row and object.Row.Parent then
+            pcall(function() object.Row:Destroy() end)
+        end
+        unregisterControl(key, object)
+    end
+
+    function object:UnbindDependencies()
+        for _, dependency in ipairs(self._haxDependencies or {}) do
+            local source = dependency.source
+            if source and source._haxWatchers then
+                source._haxWatchers[dependency.update] = nil
+            end
+        end
+        self._haxDependencies = {}
+        return self
     end
 
     function object:DependsOn(source, predicate)
@@ -2030,11 +2130,13 @@ local function registerControl(sec, methodName, options, object, watchers)
         end
         predicate = predicate or function(value) return value == true end
         local function update(value)
+            if self._haxDestroyed then return end
             local ok, visible = pcall(predicate, value)
             if ok and self.Row and self.Row.Parent then self.Row.Visible = visible == true end
         end
         source._haxWatchers = source._haxWatchers or {}
         source._haxWatchers[update] = true
+        table.insert(self._haxDependencies, { source = source, update = update })
         local ok, value = pcall(source.Get)
         if ok then update(value) end
         return self
@@ -2470,7 +2572,7 @@ __lib = {
                 local ok, value = pcall(entry.object.Get)
                 if ok then
                     out[#out + 1] = { key = key, tab = entry.tab, section = entry.section,
-                        name = entry.name, kind = entry.kind, value = encodeControlValue(value) }
+                        name = entry.name, kind = entry.kind, flag = entry.flag, value = encodeControlValue(value) }
                 end
             end
         end
@@ -2480,8 +2582,11 @@ __lib = {
     SetControl = function(key, value, silent)
         local entry = controlRegistry[key]
         if not entry or not entry.object or type(entry.object.Set) ~= "function" then return false end
-        local ok = pcall(entry.object.Set, decodeControlValue(value), silent == true)
-        return ok
+        local ok, result = pcall(entry.object.Set, decodeControlValue(value), silent == true)
+        return ok and result ~= false
+    end,
+    UnregisterControl = function(key)
+        return unregisterControl(key)
     end,
 }
 
