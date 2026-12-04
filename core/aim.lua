@@ -1,6 +1,5 @@
 --[[
-  haXLite v5.0 — aim.lua  [FIXED]
-  Модуль: Aim Assist + FOV Circle
+  haXLite v5.0 — aim.lua [FIXED]
   Platform: Project Delta · Android · Roblox
 ]]
 
@@ -16,9 +15,6 @@ local UIS        = game:GetService("UserInputService")
 local Camera     = workspace.CurrentCamera
 local LP         = Players.LocalPlayer
 
--- ═══════════════════════════════════════════════════════════════
--- ДЕФОЛТЫ STATE
--- ═══════════════════════════════════════════════════════════════
 _hax.aim_assist      = false
 _hax.aim_smooth      = 18
 _hax.aim_fov         = 130
@@ -30,20 +26,16 @@ _hax.aim_fov_rgb     = false
 _hax.aim_fov_color   = C(0,229,255)
 _hax.aim_mode        = "Hold"
 
--- ═══════════════════════════════════════════════════════════════
--- DRAWING: FOV CIRCLE — объявляем ДО GUI чтобы callback'и имели доступ
--- ═══════════════════════════════════════════════════════════════
+-- ── DRAWING: объявляем ДО GUI ──────────────────────────────────
 local FovCircle        = Drawing.new("Circle")
-FovCircle.Visible      = _hax.aim_fov_visible
+FovCircle.Visible      = false
 FovCircle.Radius       = _hax.aim_fov
 FovCircle.Thickness    = _hax.aim_fov_thick
 FovCircle.Color        = _hax.aim_fov_color
 FovCircle.Filled       = false
 FovCircle.Transparency = 1
 
--- ═══════════════════════════════════════════════════════════════
--- GUI
--- ═══════════════════════════════════════════════════════════════
+-- ── GUI ───────────────────────────────────────────────────────
 local Tab   = __lib.Tab("Aim", "A")
 local Left  = Tab:Section("Aim Assist", "Left")
 local Right = Tab:Section("FOV & Настройки", "Right")
@@ -125,9 +117,7 @@ Right:ColorPicker({
     Default = C(0,229,255),
     Callback = function(col)
         _hax.aim_fov_color = col
-        if not _hax.aim_fov_rgb then
-            FovCircle.Color = col
-        end
+        if not _hax.aim_fov_rgb then FovCircle.Color = col end
     end,
 })
 
@@ -136,9 +126,7 @@ local infoTarget = InfoSec:Info("Цель",      "—")
 local infoDist   = InfoSec:Info("Дистанция", "—")
 local infoActive = InfoSec:Info("Статус",    "ожидание")
 
--- ═══════════════════════════════════════════════════════════════
--- HELPERS
--- ═══════════════════════════════════════════════════════════════
+-- ── HELPERS ───────────────────────────────────────────────────
 local function screenCenter()
     local vp = Camera.ViewportSize
     return Vector2.new(vp.X / 2, vp.Y / 2)
@@ -186,8 +174,7 @@ local function getBestTarget(targets)
         if not part then continue end
         local sp, onScreen = Camera:WorldToViewportPoint(part.Position)
         if not onScreen then continue end
-        local screenPos = Vector2.new(sp.X, sp.Y)
-        local dist = (screenPos - center).Magnitude
+        local dist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
         if dist < _hax.aim_fov and dist < bestDist then
             bestDist = dist
             best = { target = t, part = part, worldPos = part.Position }
@@ -197,6 +184,7 @@ local function getBestTarget(targets)
 end
 
 local toggleState = false
+
 local function isAimActive()
     if not _hax.aim_assist then return false end
     local mode = _hax.aim_mode
@@ -220,9 +208,7 @@ end)
 
 local rgbHue = 0
 
--- ═══════════════════════════════════════════════════════════════
--- ГЛАВНЫЙ ТИК
--- ═══════════════════════════════════════════════════════════════
+-- ── ТИК ───────────────────────────────────────────────────────
 local conn
 conn = RunService.RenderStepped:Connect(function(dt)
     if not _hax then conn:Disconnect(); FovCircle:Remove(); return end
@@ -247,22 +233,15 @@ conn = RunService.RenderStepped:Connect(function(dt)
 
     local active = isAimActive()
     infoActive.Text = active and "активен" or "ожидание"
-    if not active then
-        infoTarget.Text = "—"; infoDist.Text = "—"
-        return
-    end
+    if not active then infoTarget.Text = "—"; infoDist.Text = "—"; return end
 
     local best = getBestTarget(getTargets())
-    if not best then
-        infoTarget.Text = "нет цели"; infoDist.Text = "—"
-        return
-    end
+    if not best then infoTarget.Text = "нет цели"; infoDist.Text = "—"; return end
 
     local worldDist = (best.worldPos - Camera.CFrame.Position).Magnitude
     infoTarget.Text = best.target.plr.DisplayName
     infoDist.Text   = string.format("%.1f м", worldDist)
 
-    -- мягкое притяжение камеры
     local lerpSpeed = (_hax.aim_smooth / 100) * 0.15
     local currentCF = Camera.CFrame
     local targetCF  = CFrame.lookAt(currentCF.Position, best.worldPos)
@@ -270,25 +249,19 @@ conn = RunService.RenderStepped:Connect(function(dt)
     Camera.CFrame   = CFrame.new(currentCF.Position) * (newCF - newCF.Position)
 end)
 
--- ═══════════════════════════════════════════════════════════════
--- CLEANUP
--- ═══════════════════════════════════════════════════════════════
-local function watchDestroy()
+-- ── CLEANUP ───────────────────────────────────────────────────
+task.defer(function()
     local ok, host = pcall(function() return gethui and gethui() end)
     local h = (ok and host) or game:GetService("CoreGui")
     local function onRemoved(child)
         if child.Name == "haXLite_v5" then
-            conn:Disconnect()
-            FovCircle:Remove()
-            _hax.aim_assist = false
+            conn:Disconnect(); FovCircle:Remove(); _hax.aim_assist = false
         end
     end
     h.ChildRemoved:Connect(onRemoved)
     local pg = LP:FindFirstChild("PlayerGui")
     if pg then pg.ChildRemoved:Connect(onRemoved) end
-end
-task.defer(watchDestroy)
+end)
 
 Notify("Aim", "Модуль загружен", 2)
-
 end
