@@ -1,22 +1,8 @@
---[[
-╔══════════════════════════════════════════════════════════════════════╗
-║  FERAL 🐾 Animal Survival — VANTA Script v5.0  [REMASTERED]         ║
-║  Game    : [KANGAROO🦘] FERAL 🐺 Animal Survival                   ║
-║  Build   : December 2026 — dj / VANTA                              ║
-╠══════════════════════════════════════════════════════════════════════╣
-║  v5.0 REMASTER:                                                     ║
-║  ▸ Full UI redesign — glassmorphism, smooth spring animations       ║
-║  ▸ Tab indicator pill with spring slide                             ║
-║  ▸ Animated toggle with glow pulse on change                        ║
-║  ▸ Slider with live thumb glow + fill gradient                      ║
-║  ▸ Toast system: slide-in from top, fade-out with blur sim          ║
-║  ▸ Growth HUD: multi-bar (hunger/thirst/stamina), animated          ║
-║  ▸ Header: animated status dot, budget ring, build badge            ║
-║  ▸ ESP: health bar strips, fade by distance, smooth color lerp      ║
-║  ▸ All v4.1 logic preserved — only UI/UX upgraded                  ║
-╚══════════════════════════════════════════════════════════════════════╝
-]]
+-- FERAL v5.0 REMASTER | dj / VANTA | December 2026
+-- Game: [KANGAROO] FERAL Animal Survival
+-- Delta Android safe build
 
+local ok, err = pcall(function()
 -- ══════════════════════════════════════════════════════════════════
 --  GLOBAL TABLE
 -- ══════════════════════════════════════════════════════════════════
@@ -1696,3 +1682,22 @@ end
 
 refreshWorldCache()
 toast("FERAL v5.0 — remastered & ready", CFG.AccentGreen, "🐾")
+end)
+if not ok then
+    -- surface the real error into Delta console
+    local s, e2 = pcall(function()
+        local sg = game:GetService("CoreGui")
+        local old = sg:FindFirstChild("FERAL_ERR")
+        if old then old:Destroy() end
+        local sg2 = Instance.new("ScreenGui"); sg2.Name="FERAL_ERR"
+        sg2.ResetOnSpawn=false; sg2.IgnoreGuiInset=true; sg2.DisplayOrder=9999
+        local ok3, h = pcall(function() return gethui end)
+        sg2.Parent = (ok3 and type(h)=="function" and pcall(h) and select(2,pcall(h))) or sg
+        local f = Instance.new("TextLabel",sg2)
+        f.Size=UDim2.new(1,0,0,80); f.Position=UDim2.new(0,0,0.5,-40)
+        f.BackgroundColor3=Color3.fromRGB(20,0,0); f.TextColor3=Color3.fromRGB(255,80,80)
+        f.Font=Enum.Font.GothamBold; f.TextSize=12; f.TextWrapped=true
+        f.Text="FERAL ERR: "..tostring(err)
+    end)
+    warn("FERAL v5 error: "..tostring(err))
+end
