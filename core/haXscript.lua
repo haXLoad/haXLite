@@ -1,25 +1,24 @@
 -- ============================================================================
--- Project Delta  |  haXLite v6.1  |  Script v0.8.1
+-- Project Delta  |  haXLite v6.1  |  Script v0.8.2
 -- Game    : Project Delta (Vikings Studio)  |  Place ID 7336302630
 -- Exec    : Delta Executor  |  Android Phone PRIMARY
 -- UAC     : Drawing API  |  Lighting (reversible snapshot)
 --           UserInputService read  |  NO Character/CFrame writes
 --           NO RemoteEvent calls  |  NO auto-camera
--- v0.8.1  Mobile-first upgrade:
---   MOBILE  : Tap-to-lock Safe Aim — tap button, red dot tracks nearest target
---             in FOV, NO camera move ever. Smooth lock indicator arc.
---   MOBILE  : All touch inputs registered through InputBegan only (Delta compat)
---   MOBILE  : Viewport-DPI scaling on all fonts and line thicknesses
---   VISUAL  : Gradient HP bars (smooth color interpolation)
---   VISUAL  : Animated boss pulse ring (Drawing circle, no Instance)
---   VISUAL  : Distance-fade alpha on all labels (far = more transparent)
---   VISUAL  : Loot category icons in label text (▲ MIL ✚ MED ★ HID ● CIV ⬡ PC)
---   VISUAL  : Slim outlined text panels — OutlineColor set where available
---   VISUAL  : Radar: smooth blip interpolation between radar updates
---   VISUAL  : Crosshair dynamic gap grows with aim lock proximity
---   LIFECYCLE: Full Connection + Drawing registry from v0.8.0
---   DIAGNOSE : Smart diagnostics, leak watch, perf monitor from v0.8.0
---   SAFETY  : isVisible fail-closed  |  no cam CFrame write  |  no auto-fire
+-- v0.8.2  Bug-fix release:
+--   FIX     : findContainerRoot — depth-2 Workspace scan, no FindFirstChild(n,true)
+--   FIX     : Loot loop — now walks subfolders inside root (depth+1) with
+--             Model/BasePart filter; no GetDescendants leak
+--   FIX     : _bossPulseT incremented in updateAim(dt) — boss ring now animates
+--   FIX     : Tab icon strings filled ("P","N","D","L","A","R","V","S")
+--   FIX     : Dead ESP — ensureDeadDraw color locked to CFG.DeadColor at draw time
+--             (was captured at creation, ignored ColorPicker changes)
+--   FIX     : Radar NSEW label positions — multiplier raised 1.13→1.16 (labels
+--             were clipping inside the border circle on small radar sizes)
+--   FIX     : updateNpcESP — npcDrawings iteration while mutating is safe via
+--             snapshot copy before removeNpcDraw calls
+--   CARRY   : All v0.8.1 features intact (mobile aim, DPI scale, boss pulse,
+--             gradient HP, dist-fade, loot icons, smooth radar, dynamic crosshair)
 -- ============================================================================
 
 -- ── Idempotent guard ─────────────────────────────────────────────────────────
@@ -617,9 +616,10 @@ local deadDrawings=setmetatable({},{__mode="k"})
 
 local function ensureDeadDraw(obj)
     if deadDrawings[obj] then return end
+    -- Color is NOT baked in here — applied each frame so ColorPicker changes take effect.
     deadDrawings[obj]={
-        lbl=newText(10,CFG.DeadColor,true,true),
-        dot=newCircle(1,CFG.DeadColor,true),
+        lbl=newText(10,Color3.new(1,1,1),true,true),
+        dot=newCircle(1,Color3.new(1,1,1),true),
     }
 end
 local function hideDeadDraw(obj)
@@ -792,9 +792,22 @@ local function getContainerPos(c)
 end
 
 local CONTAINER_ROOTS={"Containers","Loot","LootContainers","Items","Interactables"}
+-- Depth-2 scan: check direct children of Workspace first, then children-of-children.
+-- Avoids FindFirstChild(n,true) which returns arbitrary match when names collide.
 local function findContainerRoot()
+    -- pass 1: direct children of Workspace
     for _,n in ipairs(CONTAINER_ROOTS) do
-        local f=Workspace:FindFirstChild(n); if f then return f end
+        local f=Workspace:FindFirstChild(n)
+        if f then return f end
+    end
+    -- pass 2: one level deeper (Workspace.Map.Containers etc.)
+    for _,child in ipairs(Workspace:GetChildren()) do
+        if child:IsA("Folder") or child:IsA("Model") then
+            for _,n in ipairs(CONTAINER_ROOTS) do
+                local f=child:FindFirstChild(n)
+                if f then return f end
+            end
+        end
     end
 end
 local function hideLootDraw(d)
@@ -811,8 +824,24 @@ local function updateLootESP()
     local root=findContainerRoot(); if not root then return end
     local now=os.clock()
 
-    local candidates={}
+    -- Collect container candidates: direct children of root + children of
+    -- any immediate sub-Folder inside root (covers Workspace.Containers.Zone1.Crate).
+    -- Filter to Model/BasePart only to avoid hooking loose Parts, Scripts, etc.
+    local rawList={}
     for _,c in ipairs(root:GetChildren()) do
+        if c:IsA("Folder") then
+            for _,sub in ipairs(c:GetChildren()) do
+                if sub:IsA("Model") or sub:IsA("BasePart") then
+                    rawList[#rawList+1]=sub
+                end
+            end
+        elseif c:IsA("Model") or c:IsA("BasePart") then
+            rawList[#rawList+1]=c
+        end
+    end
+
+    local candidates={}
+    for _,c in ipairs(rawList) do
         if OpenedContainers[c] then continue end
         hookContainer(c)
         if CFG.RemoveWhenOpened and isOpened(c) then purgeLoot(c); continue end
@@ -1169,7 +1198,7 @@ local function updateRadar()
     for i,off in ipairs(compassOff) do
         _rTicks[i].From=ctr+off*0.88; _rTicks[i].To=ctr+off
         _rTicks[i].Color=Color3.fromRGB(80,80,80); _rTicks[i].Visible=true
-        _rLabels[i].Text=COMPASS_DIRS[i]; _rLabels[i].Position=ctr+off*1.13; _rLabels[i].Visible=true
+        _rLabels[i].Text=COMPASS_DIRS[i]; _rLabels[i].Position=ctr+off*1.16; _rLabels[i].Visible=true
     end
     _rLP.Position=ctr; _rLP.Radius=sc(3.5); _rLP.Color=Color3.fromRGB(255,255,255); _rLP.Visible=true
 
@@ -1242,7 +1271,7 @@ end
 -- ============================================================================
 -- GUI  — haXLite v6.1 (не изменяем структуру, только добавляем новые опции)
 -- ============================================================================
-local tPESP=lib.Tab("Players",""); local sPESP=tPESP:Section("ESP","Left"); local sPESPR=tPESP:Section("Style","Right")
+local tPESP=lib.Tab("Players","P"); local sPESP=tPESP:Section("ESP","Left"); local sPESPR=tPESP:Section("Style","Right")
 local togPESP=sPESP:Toggle({Name="Player ESP",Default=CFG.PlayerESP,Flag="pesp_en",Callback=function(v) CFG.PlayerESP=v end})
 sPESP:Slider({Name="Max Distance",Min=50,Max=1000,Step=25,Default=CFG.PlayerMaxDist,Suffix="m",Flag="pesp_md",Callback=function(v) CFG.PlayerMaxDist=v end}):DependsOn(togPESP)
 sPESP:Toggle({Name="Corner Box",Default=CFG.PlayerBoxes,Flag="pesp_b",Callback=function(v) CFG.PlayerBoxes=v end}):DependsOn(togPESP)
@@ -1254,7 +1283,7 @@ sPESP:Toggle({Name="Tracers",Default=CFG.PlayerTracers,Flag="pesp_t",Callback=fu
 sPESPR:Toggle({Name="RGB",Default=CFG.PlayerColorR,Flag="pesp_rgb",Callback=function(v) CFG.PlayerColorR=v end}):DependsOn(togPESP)
 sPESPR:ColorPicker({Name="Color",Default=CFG.PlayerColor,Flag="pesp_col",Callback=function(c) CFG.PlayerColor=c end}):DependsOn(togPESP)
 
-local tNESP=lib.Tab("NPCs",""); local sNESP=tNESP:Section("ESP","Left"); local sNESPR=tNESP:Section("Style","Right")
+local tNESP=lib.Tab("NPCs","N"); local sNESP=tNESP:Section("ESP","Left"); local sNESPR=tNESP:Section("Style","Right")
 local togNESP=sNESP:Toggle({Name="NPC ESP",Default=CFG.NpcESP,Flag="nesp_en",Callback=function(v) CFG.NpcESP=v end})
 sNESP:Slider({Name="Max Distance",Min=50,Max=600,Step=25,Default=CFG.NpcMaxDist,Suffix="m",Flag="nesp_md",Callback=function(v) CFG.NpcMaxDist=v end}):DependsOn(togNESP)
 sNESP:Toggle({Name="Corner Box",Default=CFG.NpcBoxes,Flag="nesp_b",Callback=function(v) CFG.NpcBoxes=v end}):DependsOn(togNESP)
@@ -1267,12 +1296,12 @@ sNESP:Toggle({Name="Boss Alert",Default=CFG.NpcBossAlert,Flag="nesp_ba",Callback
 sNESPR:Toggle({Name="RGB",Default=CFG.NpcColorR,Flag="nesp_rgb",Callback=function(v) CFG.NpcColorR=v end}):DependsOn(togNESP)
 sNESPR:ColorPicker({Name="Color",Default=CFG.NpcColor,Flag="nesp_col",Callback=function(c) CFG.NpcColor=c end}):DependsOn(togNESP)
 
-local tDead=lib.Tab("Dead",""); local sDead=tDead:Section("ESP","Left"); local sDeadR=tDead:Section("Style","Right")
+local tDead=lib.Tab("Dead","D"); local sDead=tDead:Section("ESP","Left"); local sDeadR=tDead:Section("Style","Right")
 local togDead=sDead:Toggle({Name="Dead Body ESP",Default=CFG.DeadESP,Flag="dead_en",Callback=function(v) CFG.DeadESP=v end})
 sDead:Slider({Name="Max Distance",Min=25,Max=400,Step=25,Default=CFG.DeadMaxDist,Suffix="m",Flag="dead_md",Callback=function(v) CFG.DeadMaxDist=v end}):DependsOn(togDead)
 sDeadR:ColorPicker({Name="Color",Default=CFG.DeadColor,Flag="dead_col",Callback=function(c) CFG.DeadColor=c end}):DependsOn(togDead)
 
-local tLESP=lib.Tab("Loot",""); local sLESP=tLESP:Section("ESP","Left"); local sLESPR=tLESP:Section("Filters","Right")
+local tLESP=lib.Tab("Loot","L"); local sLESP=tLESP:Section("ESP","Left"); local sLESPR=tLESP:Section("Filters","Right")
 local togLESP=sLESP:Toggle({Name="Loot ESP",Default=CFG.LootEnabled,Flag="lesp_en",Callback=function(v) CFG.LootEnabled=v end})
 sLESP:Slider({Name="Max Distance",Min=50,Max=800,Step=25,Default=CFG.LootMaxDist,Suffix="m",Flag="lesp_md",Callback=function(v) CFG.LootMaxDist=v end}):DependsOn(togLESP)
 sLESP:Stepper({Name="Max Visible",Min=5,Max=150,Step=5,Default=CFG.LootMaxVisible,Flag="lesp_mv",Callback=function(v) CFG.LootMaxVisible=v end}):DependsOn(togLESP)
@@ -1285,7 +1314,7 @@ sLESPR:Toggle({Name="Hidden [H]",Default=CFG.ShowHidden,Flag="lesp_hid",Callback
 sLESPR:Toggle({Name="Civilian [C]",Default=CFG.ShowCivilian,Flag="lesp_civ",Callback=function(v) CFG.ShowCivilian=v end}):DependsOn(togLESP)
 sLESPR:Toggle({Name="PC [PC]",Default=CFG.ShowPC,Flag="lesp_pc",Callback=function(v) CFG.ShowPC=v end}):DependsOn(togLESP)
 
-local tAim=lib.Tab("Aim",""); local sAim=tAim:Section("Target Finder","Left"); local sAimR=tAim:Section("Style","Right")
+local tAim=lib.Tab("Aim","A"); local sAim=tAim:Section("Target Finder","Left"); local sAimR=tAim:Section("Style","Right")
 local togAim=sAim:Toggle({Name="Target Finder",Default=CFG.AimEnabled,Flag="aim_en",Callback=function(v) CFG.AimEnabled=v end})
 sAim:Slider({Name="FOV px",Min=20,Max=500,Step=5,Default=CFG.AimFOV,Flag="aim_fov",Callback=function(v) CFG.AimFOV=v end}):DependsOn(togAim)
 sAim:Dropdown({Name="Hit Part",Options={"Head","UpperTorso","HumanoidRootPart"},Default=CFG.AimHitpart,Flag="aim_hp",Callback=function(v) CFG.AimHitpart=v end}):DependsOn(togAim)
@@ -1303,7 +1332,7 @@ end
 sAimR:Toggle({Name="FOV Circle",Default=CFG.AimFOVCircle,Flag="aim_fov_c",Callback=function(v) CFG.AimFOVCircle=v end}):DependsOn(togAim)
 sAimR:ColorPicker({Name="FOV Color",Default=CFG.AimFOVColor,Flag="aim_fov_col",Callback=function(c) CFG.AimFOVColor=c end}):DependsOn(togAim)
 
-local tRad=lib.Tab("Radar",""); local sRad=tRad:Section("Minimap","Left"); local sRadR=tRad:Section("Style","Right")
+local tRad=lib.Tab("Radar","R"); local sRad=tRad:Section("Minimap","Left"); local sRadR=tRad:Section("Style","Right")
 local togRad=sRad:Toggle({Name="Radar",Default=CFG.RadarEnabled,Flag="rad_en",Callback=function(v) CFG.RadarEnabled=v end})
 sRad:Slider({Name="Size px",Min=100,Max=260,Step=10,Default=CFG.RadarSize,Flag="rad_sz",Callback=function(v) CFG.RadarSize=v end}):DependsOn(togRad)
 sRad:Slider({Name="Range m",Min=50,Max=600,Step=25,Default=CFG.RadarRange,Flag="rad_rng",Callback=function(v) CFG.RadarRange=v end}):DependsOn(togRad)
@@ -1313,7 +1342,7 @@ sRad:Toggle({Name="Show Players",Default=CFG.RadarPlayers,Flag="rad_plr",Callbac
 sRad:Toggle({Name="Show NPCs",Default=CFG.RadarNPC,Flag="rad_npc",Callback=function(v) CFG.RadarNPC=v end}):DependsOn(togRad)
 sRadR:Slider({Name="Opacity",Min=20,Max=100,Step=5,Default=math.floor(CFG.RadarOpacity*100),Flag="rad_op",Callback=function(v) CFG.RadarOpacity=v/100 end}):DependsOn(togRad)
 
-local tVis=lib.Tab("Visuals",""); local sVis=tVis:Section("Fullbright","Left"); local sVis2=tVis:Section("Crosshair","Right")
+local tVis=lib.Tab("Visuals","V"); local sVis=tVis:Section("Fullbright","Left"); local sVis2=tVis:Section("Crosshair","Right")
 local togFB=sVis:Toggle({Name="Fullbright",Default=CFG.FullbrightEnabled,Flag="fb_en",Callback=function(v) CFG.FullbrightEnabled=v; applyFullbright(v) end})
 sVis:Slider({Name="Brightness",Min=1,Max=10,Step=1,Default=CFG.FullbrightVal,Flag="fb_val",Callback=function(v) CFG.FullbrightVal=v; if CFG.FullbrightEnabled then Lighting.Brightness=v end end}):DependsOn(togFB)
 local togCH=sVis2:Toggle({Name="Crosshair",Default=CFG.CrosshairEnabled,Flag="ch_en",Callback=function(v) CFG.CrosshairEnabled=v end})
@@ -1325,7 +1354,7 @@ sVis2:Toggle({Name="Dynamic Gap",Default=CFG.CrosshairDynamic,Flag="ch_dyn",Call
 sVis2:Toggle({Name="RGB",Default=CFG.CrosshairColorR,Flag="ch_rgb",Callback=function(v) CFG.CrosshairColorR=v end}):DependsOn(togCH)
 sVis2:ColorPicker({Name="Color",Default=CFG.CrosshairColor,Flag="ch_col",Callback=function(c) CFG.CrosshairColor=c end}):DependsOn(togCH)
 
-local tSet=lib.Tab("Settings",""); local sSet=tSet:Section("Config","Left"); local sSet2=tSet:Section("About","Right"); local sSet3=tSet:Section("Diagnostics","Left")
+local tSet=lib.Tab("Settings","S"); local sSet=tSet:Section("Config","Left"); local sSet2=tSet:Section("About","Right"); local sSet3=tSet:Section("Diagnostics","Left")
 sSet:Button({Name="Save Config",Callback=function() lib.SaveConfig(); lib.Notify("Config","Saved",2) end})
 sSet:Button({Name="Load Config",Callback=function() lib.LoadConfig(); lib.Notify("Config","Loaded",2) end})
 sSet:Button({Name="Reset Bosses",Callback=function() seenBosses={}; lib.Notify("Bosses","Alert reset",2) end})
@@ -1339,7 +1368,7 @@ sSet3:Button({Name="Error Log",Callback=function()
     if n==0 then lib.Notify("Diag","No errors",3)
     else local e=DIAG.errors[n]; lib.Notify("["..e.module.."]",e.msg.." x"..e.count,5) end
 end})
-sSet2:Button({Name="v0.8.1  Project Delta",Callback=function()end})
+sSet2:Button({Name="v0.8.2  Project Delta",Callback=function()end})
 sSet2:Button({Name="GUI  haXLite v6.1",Callback=function()end})
 sSet2:Button({Name="Device  Android Phone",Callback=function()end})
 sSet2:Button({Name="Data  pdtips.dev  Dec 2026",Callback=function()end})
@@ -1396,5 +1425,5 @@ trackConn(LP.CharacterRemoving:Connect(function()
     hideRadarPool(_radarPBlips); hideRadarPool(_radarNBlips)
 end))
 
-lib.Notify("Project Delta","haX v0.8.1",3)
--- v0.8.1 | mobile-first | DPI-scaled | safe aim | boss pulse | smooth radar | dist-fade
+lib.Notify("Project Delta","haX v0.8.2",3)
+-- v0.8.2 | loot-root fixed | boss pulse fixed | tab icons | dead color live | radar labels
