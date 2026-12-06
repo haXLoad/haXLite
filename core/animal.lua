@@ -29,7 +29,10 @@ _G.FERAL = _G.FERAL or {}
 
 local ENV = {}
 local function probe(name)
-    return type(_G[name]) == "function" or type(getfenv()[name]) == "function"
+    if type(_G[name]) == "function" then return true end
+    local ok, env = pcall(getfenv)
+    if ok and env and type(env[name]) == "function" then return true end
+    return false
 end
 ENV.getgenv           = probe("getgenv")
 ENV.gethiddenproperty = probe("gethiddenproperty")
@@ -67,9 +70,10 @@ local lp     = Players.LocalPlayer
 local camera = Workspace.CurrentCamera
 
 local function getHost()
-    if type(gethui) == "function" then
-        local ok, h = pcall(gethui)
-        if ok and h then return h end
+    local ok1, fn = pcall(function() return gethui end)
+    if ok1 and type(fn) == "function" then
+        local ok2, h = pcall(fn)
+        if ok2 and h and typeof(h) == "Instance" then return h end
     end
     return CoreGui
 end
