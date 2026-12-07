@@ -1,1703 +1,1807 @@
--- FERAL v5.0 REMASTER | dj / VANTA | December 2026
--- Game: [KANGAROO] FERAL Animal Survival
--- Delta Android safe build
+--[[
+╔══════════════════════════════════════════════════════════════╗
+║  FERAL Animal Survival — Custom GUI Hub v7                   ║
+║  Language : Luau (Roblox Script)                             ║
+║  Target   : [KANGAROO🦘] FERAL 🐺 Animal Survival            ║
+║             Elasmonian Games · PlaceID 108901361810209        ║
+║  Executor : Delta / Arceus X / Xeno / Trigon  (Android/iOS)  ║
+║  Build    : 2026-12-07                                       ║
+╠══════════════════════════════════════════════════════════════╣
+║  v6 → v7 BUGFIXES (критические):                            ║
+║  · [BUG#1] tween() не объявлена — алиас добавлен после tw() ║
+║  · [BUG#2] creatorId = pcall()&&val — pcall возвращает bool  ║
+║            Исправлено: select(2, pcall(...)) для реального ID ║
+║  · [BUG#3] creatorType — та же проблема, исправлено          ║
+║  · [BUG#4] baseSpeed = 16 хардкод — теперь читается из Hum  ║
+║            при первом появлении персонажа                    ║
+║  · [BUG#5] ShadowImg asset 1316045217 — устарел, заменён    ║
+║            на Frame-based shadow (gradient + transparency)   ║
+║                                                              ║
+║  v7 UPGRADES:                                                ║
+║  · AutoHeal: авто-лечение при HP < порога (новый тик)        ║
+║  · TeleportToAmber: телепорт к ближайшему янтарю            ║
+║  · NoclipMode: проход сквозь объекты (toggle)               ║
+║  · ESP Health bars: полоска HP на NPC в Billboard            ║
+║  · SliderMult step 0.1 → отображение с одним знаком после ,  ║
+║  · Staff alert: звук + shake при обнаружении стаффа          ║
+║  · Reconnect кнопка в Безопасность (быстрый выход)           ║
+║  · Оптимизация ESP: Highlight pool вместо создания новых     ║
+╚══════════════════════════════════════════════════════════════╝
+]]
 
-local ok, err = pcall(function()
--- ══════════════════════════════════════════════════════════════════
---  GLOBAL TABLE
--- ══════════════════════════════════════════════════════════════════
-
-_G.FERAL = _G.FERAL or {}
-
--- ══════════════════════════════════════════════════════════════════
---  ENV PROBE
--- ══════════════════════════════════════════════════════════════════
-
-local ENV = {}
-local function probe(name)
-    if type(_G[name]) == "function" then return true end
-    local ok, env = pcall(getfenv)
-    if ok and env and type(env[name]) == "function" then return true end
-    return false
-end
-ENV.getgenv           = probe("getgenv")
-ENV.gethiddenproperty = probe("gethiddenproperty")
-ENV.hookfunction      = probe("hookfunction")
-ENV.replaceclosure    = probe("replaceclosure")
-ENV.firetouchinterest = probe("firetouchinterest")
-ENV.getrawmetatable   = probe("getrawmetatable")
-ENV.sethiddenproperty = probe("sethiddenproperty")
-ENV.clonefunction     = probe("clonefunction")
-ENV.isluau            = probe("isluau")
-
--- ══════════════════════════════════════════════════════════════════
---  CLEAN PREVIOUS INSTANCE
--- ══════════════════════════════════════════════════════════════════
-
-if type(_G.FERAL.Unload) == "function" then
-    pcall(_G.FERAL.Unload)
-    task.wait(0.12)
-end
-
--- ══════════════════════════════════════════════════════════════════
---  SERVICES
--- ══════════════════════════════════════════════════════════════════
-
-local Players           = game:GetService("Players")
-local RunService        = game:GetService("RunService")
-local UserInputService  = game:GetService("UserInputService")
-local TweenService      = game:GetService("TweenService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Workspace         = game:GetService("Workspace")
-local CoreGui           = game:GetService("CoreGui")
-local Lighting          = game:GetService("Lighting")
-
-local lp     = Players.LocalPlayer
-local camera = Workspace.CurrentCamera
-
-local function getHost()
-    local ok1, fn = pcall(function() return gethui end)
-    if ok1 and type(fn) == "function" then
-        local ok2, h = pcall(fn)
-        if ok2 and h and typeof(h) == "Instance" then return h end
+-- ============================================================
+-- GUARD: предотвращение двойной загрузки
+-- ============================================================
+if getgenv and getgenv().FERAL_V7_LOADED then
+    if getgenv().FERAL_V7_UNLOAD then
+        pcall(getgenv().FERAL_V7_UNLOAD)
     end
-    return CoreGui
 end
-local HOST = getHost()
-
--- ══════════════════════════════════════════════════════════════════
---  SESSION SALT + GAUSSIAN JITTER
--- ══════════════════════════════════════════════════════════════════
-
-local SESSION_SALT = tick() % 1e6 + math.random(1000, 9999)
-math.randomseed(SESSION_SALT)
-
-local _bmSpare, _bmHas = 0, false
-local function randn()
-    if _bmHas then _bmHas = false; return _bmSpare end
-    local u, v, s
-    repeat
-        u = math.random() * 2 - 1
-        v = math.random() * 2 - 1
-        s = u*u + v*v
-    until s > 0 and s < 1
-    local mul = math.sqrt(-2 * math.log(s) / s)
-    _bmSpare = v * mul; _bmHas = true
-    return u * mul
+-- Также гасим v6 если был запущен
+if getgenv and getgenv().FERAL_V6_LOADED then
+    if getgenv().FERAL_V6_UNLOAD then pcall(getgenv().FERAL_V6_UNLOAD) end
+    getgenv().FERAL_V6_LOADED = false
 end
+if getgenv then getgenv().FERAL_V7_LOADED = true end
 
-local function gjitter(mean, sigma_pct)
-    sigma_pct = sigma_pct or 0.18
-    local sigma = mean * sigma_pct
-    local v = mean + randn() * sigma
-    return math.max(mean * (1 - sigma_pct * 2), math.min(mean * (1 + sigma_pct * 2), v))
-end
-local function randRange(a, b) return a + math.random() * (b - a) end
-local function posNoise(vec3, mag)
-    mag = mag or 0.4
-    return vec3 + Vector3.new(
-        (math.random() * 2 - 1) * mag,
-        (math.random() * 2 - 1) * mag * 0.3,
-        (math.random() * 2 - 1) * mag
-    )
-end
+-- ============================================================
+-- 0. СЕРВИСЫ
+-- ============================================================
+local Players        = game:GetService("Players")
+local UserInputSvc   = game:GetService("UserInputService")
+local TweenService   = game:GetService("TweenService")
+local RunService     = game:GetService("RunService")
+local Lighting       = game:GetService("Lighting")
+local Workspace      = game:GetService("Workspace")
+local ReplicatedSvc  = game:GetService("ReplicatedStorage")
+local CoreGui        = game:GetService("CoreGui")
+local SoundService   = game:GetService("SoundService")
 
--- ══════════════════════════════════════════════════════════════════
---  CONFIGURATION
--- ══════════════════════════════════════════════════════════════════
+local LP             = Players.LocalPlayer
+local PlayerGui      = LP:WaitForChild("PlayerGui")
+local Camera         = Workspace.CurrentCamera
 
-local CFG = {
-    AutoHunt          = false, StealthHunt       = true,  HuntNPCOnly       = true,
-    HuntRadius        = 10,    BiteCDMin         = 0.55,  BiteCDMax         = 1.20,
-    SilentAim         = false, SilentAimRadius   = 100,
-    AutoEat           = false, AutoDrink         = false, AutoGrowth        = false,
-    HungerThresh      = 50,    ThirstThresh      = 50,
-    AmberFarm         = false, QuestIntervalMin  = 18,    QuestIntervalMax  = 35,
-    ESPEnabled        = false, ESPNPCs           = true,  ESPPlayers        = true,
-    ESPDistance       = 500,   GrowthHUD         = true,  Fullbright        = false,
-    SafeMode          = true,  RemoteRateGlobal  = 0.14,  RemoteRatePerKey  = 0.55,
-    HourlyBudget      = 180,   IdleDriftEveryMin = 8,     IdleDriftEveryMax = 25,
-    IdleDriftLenMin   = 0.4,   IdleDriftLenMax   = 2.1,   PauseOnUnfocus    = true,
-    RemoteCacheMaxAge = 90,    AntiLogDetect     = true,
-
-    -- Palette v5 — глубже и контрастнее
-    Accent       = Color3.fromRGB(90,  175, 255),
-    AccentGlow   = Color3.fromRGB(90,  175, 255),
-    AccentGreen  = Color3.fromRGB(68,  210, 115),
-    AccentRed    = Color3.fromRGB(240, 65,  65),
-    AccentAmber  = Color3.fromRGB(255, 185, 45),
-    AccentPurple = Color3.fromRGB(165, 95,  255),
-    Background   = Color3.fromRGB(8,   8,   14),
-    Surface      = Color3.fromRGB(16,  16,  26),
-    Surface2     = Color3.fromRGB(22,  22,  36),
-    Surface3     = Color3.fromRGB(30,  30,  48),
-    Border       = Color3.fromRGB(38,  38,  60),
-    BorderLight  = Color3.fromRGB(55,  55,  85),
-    Text         = Color3.fromRGB(230, 230, 245),
-    SubText      = Color3.fromRGB(105, 105, 135),
-    Muted        = Color3.fromRGB(55,  55,  75),
+-- ============================================================
+-- 1. ТЕМА v7 — Obsidian + Amber (без изменений)
+-- ============================================================
+local T = {
+    Bg         = Color3.fromRGB(8,  8,  13),
+    Surface    = Color3.fromRGB(16, 16, 22),
+    SurfaceHi  = Color3.fromRGB(26, 26, 36),
+    SurfaceHov = Color3.fromRGB(34, 34, 48),
+    Accent     = Color3.fromRGB(255, 170,   0),
+    AccentDim  = Color3.fromRGB(180,  90,   0),
+    AccentGlow = Color3.fromRGB(255, 215,  80),
+    Text       = Color3.fromRGB(238, 238, 245),
+    TextDim    = Color3.fromRGB(100, 100, 118),
+    Stroke     = Color3.fromRGB(38,  38,  55),
+    StrokeHi   = Color3.fromRGB(70,  70,  95),
+    Success    = Color3.fromRGB(0,   210, 110),
+    Warning    = Color3.fromRGB(255, 180,   0),
+    Danger     = Color3.fromRGB(255,  50,  50),
+    Staff      = Color3.fromRGB(255,  60, 220),
+    ESPPlayer  = Color3.fromRGB(0,   230, 120),
+    ESPNpc     = Color3.fromRGB(255,  60,  60),
+    ESPCarcass = Color3.fromRGB(230, 220,  50),
+    ESPAmber   = Color3.fromRGB(255, 160,  10),
 }
 
-local DEVICE = {
-    SafeTop    = 44,  SafeBottom = 24,
-    PanelW     = 318, PanelH     = 510,
-    TabH       = 60,  RowH       = 54,  SliderH = 66,
-    FontBody   = 13,  FontSub    = 10,  FontTab = 10,
-    Corner     = 18,  SmallCorner= 10,
-    HeaderH    = 52,
+-- ============================================================
+-- 2. СОСТОЯНИЕ
+-- ============================================================
+local State = {
+    -- Бой
+    KillAura        = false,
+    KillAuraRange   = 15,
+    BiteReach       = false,
+    HitboxExpander  = false,
+    -- Выживание
+    InfStamina      = false,
+    AutoEat         = false,
+    AutoDrink       = false,
+    AutoHunt        = false,
+    AutoRevive      = false,
+    AutoSprint      = false,
+    AutoHeal        = false,   -- NEW v7
+    AutoHealThresh  = 40,      -- NEW v7: HP% порог
+    -- Фарм
+    AutoAmber       = false,
+    AutoQuest       = false,
+    AutoClaim       = false,
+    TeleportAmber   = false,   -- NEW v7
+    -- ESP
+    PlayerESP       = false,
+    NpcESP          = false,
+    CarcassESP      = false,
+    AmberESP        = false,
+    ShowDist        = true,
+    ShowHealth      = true,    -- NEW v7
+    -- Визуал
+    AlwaysDay       = false,
+    NoFog           = false,
+    Fullbright      = false,
+    Noclip          = false,   -- NEW v7
+    -- Движение
+    SpeedBoost      = false,
+    SpeedMult       = 1.5,
+    -- Безопасность
+    StaffDetect     = true,
 }
 
--- ══════════════════════════════════════════════════════════════════
---  CONNECTION REGISTRY
--- ══════════════════════════════════════════════════════════════════
-
-local Connections = {}
-local function track(c) Connections[#Connections+1] = c; return c end
-
--- ══════════════════════════════════════════════════════════════════
---  TWEEN HELPERS
--- ══════════════════════════════════════════════════════════════════
-
-local EaseOut   = TweenInfo.new(0.22, Enum.EasingStyle.Quad,   Enum.EasingDirection.Out)
-local EaseOutF  = TweenInfo.new(0.14, Enum.EasingStyle.Quad,   Enum.EasingDirection.Out)
-local Spring    = TweenInfo.new(0.35, Enum.EasingStyle.Back,   Enum.EasingDirection.Out)
-local SpringF   = TweenInfo.new(0.28, Enum.EasingStyle.Back,   Enum.EasingDirection.Out)
-local Linear    = TweenInfo.new(0.18, Enum.EasingStyle.Linear)
-
-local function tw(obj, ti, props)
-    if not obj or not obj.Parent then return end
-    pcall(function() TweenService:Create(obj, ti, props):Play() end)
+-- ============================================================
+-- 3. СИСТЕМА СОЕДИНЕНИЙ
+-- ============================================================
+local Conns = {}
+local function Conn(sig, fn)
+    local ok, c = pcall(function() return sig:Connect(fn) end)
+    if ok and c then table.insert(Conns, c) end
+    return ok and c or nil
 end
-local function safeTween(obj, props, t)
-    tw(obj, TweenInfo.new(t or 0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
+local function DisconnectAll()
+    for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
+    table.clear(Conns)
 end
 
--- Color lerp utility
-local function lerpColor(a, b, t)
-    return Color3.new(
-        a.R + (b.R - a.R) * t,
-        a.G + (b.G - a.G) * t,
-        a.B + (b.B - a.B) * t
-    )
+-- ============================================================
+-- 4. UI ХЕЛПЕРЫ
+-- ============================================================
+local function uiCorner(p, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 10)
+    c.Parent = p
+    return c
 end
 
--- ══════════════════════════════════════════════════════════════════
---  FOCUS GUARD
--- ══════════════════════════════════════════════════════════════════
-
-local _focused = true
-track(UserInputService.WindowFocused:Connect(function()      _focused = true  end))
-track(UserInputService.WindowFocusReleased:Connect(function() _focused = false end))
-local function isFocused() return not CFG.PauseOnUnfocus or _focused end
-
--- ══════════════════════════════════════════════════════════════════
---  ACTION BUDGET
--- ══════════════════════════════════════════════════════════════════
-
-local _fireLog = {}
-local function budgetOK()
-    local now = tick(); local cutoff = now - 3600
-    local i = 1
-    while i <= #_fireLog and _fireLog[i] < cutoff do i = i + 1 end
-    if i > 1 then
-        local fresh = {}
-        for j = i, #_fireLog do fresh[#fresh+1] = _fireLog[j] end
-        _fireLog = fresh
-    end
-    return #_fireLog < CFG.HourlyBudget
-end
-local function budgetConsume() _fireLog[#_fireLog+1] = tick() end
-local function budgetPct() return math.clamp(#_fireLog / CFG.HourlyBudget, 0, 1) end
-
--- ══════════════════════════════════════════════════════════════════
---  IDLE DRIFT
--- ══════════════════════════════════════════════════════════════════
-
-local _driftIn, _driftUntil = false, 0
-local _driftNext = tick() + randRange(CFG.IdleDriftEveryMin, CFG.IdleDriftEveryMax)
-local function driftTick()
-    local now = tick()
-    if _driftIn then
-        if now >= _driftUntil then
-            _driftIn   = false
-            _driftNext = now + randRange(CFG.IdleDriftEveryMin, CFG.IdleDriftEveryMax)
-        end
-        return true
-    end
-    if now >= _driftNext then
-        _driftIn    = true
-        _driftUntil = now + randRange(CFG.IdleDriftLenMin, CFG.IdleDriftLenMax)
-        return true
-    end
-    return false
+local function uiStroke(p, col, th, tr)
+    local s = Instance.new("UIStroke")
+    s.Color        = col or T.Stroke
+    s.Thickness    = th  or 1
+    s.Transparency = tr  or 0
+    s.Parent       = p
+    return s
 end
 
--- ══════════════════════════════════════════════════════════════════
---  REMOTE SYSTEM
--- ══════════════════════════════════════════════════════════════════
-
-local _rCache, _rCacheAge, _rLastFire = {}, {}, {}
-local _globalLast = 0
-
-local RHINTS = {
-    Bite    = {"bite","attack","damage","hit","chomp"},
-    Eat     = {"eat","food","hunger","consume","feed"},
-    Drink   = {"drink","thirst","water","hydrat"},
-    Quest   = {"quest","complete","finish","task","reward"},
-    Revive  = {"revive","respawn","death","resurrect"},
-    Grow    = {"grow","growth","level","age","evolve"},
-}
-
-local function scanRemote(hints)
-    for _, v in ipairs(ReplicatedStorage:GetDescendants()) do
-        if v:IsA("RemoteEvent") or v:IsA("RemoteFunction") then
-            local n = v.Name:lower()
-            for _, h in ipairs(hints) do
-                if n:find(h, 1, true) then return v end
-            end
-        end
-    end
-    for _, v in ipairs(Workspace:GetDescendants()) do
-        if v:IsA("RemoteEvent") then
-            local n = v.Name:lower()
-            for _, h in ipairs(hints) do
-                if n:find(h, 1, true) then return v end
-            end
-        end
-    end
-    return nil
+local function uiPad(p, t, b, l, r)
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop    = UDim.new(0, t or 0)
+    pad.PaddingBottom = UDim.new(0, b or 0)
+    pad.PaddingLeft   = UDim.new(0, l or 0)
+    pad.PaddingRight  = UDim.new(0, r or 0)
+    pad.Parent = p
+    return pad
 end
 
-local Remote = setmetatable({}, {
-    __index = function(_, k)
-        local now = tick()
-        if _rCache[k] and (now - (_rCacheAge[k] or 0)) > CFG.RemoteCacheMaxAge then
-            _rCache[k] = nil; _rCacheAge[k] = nil
-        end
-        if _rCache[k] then return _rCache[k] end
-        local hints = RHINTS[k]; if not hints then return nil end
-        local r = scanRemote(hints)
-        if r then _rCache[k] = r; _rCacheAge[k] = now end
-        return r
-    end
-})
-
-local function fireRemote(key, ...)
-    if not isFocused() then return false end
-    if driftTick() then return false end
-    if not budgetOK() then return false end
-    local now = tick()
-    local gap_g = gjitter(CFG.RemoteRateGlobal, 0.22)
-    if now - _globalLast < gap_g then return false end
-    local perLast = _rLastFire[key] or 0
-    local gap_k = gjitter(CFG.RemoteRatePerKey, 0.25)
-    if now - perLast < gap_k then return false end
-    local r = Remote[key]; if not r then return false end
-    local ok = pcall(function() r:FireServer(...) end)
-    if ok then
-        _rLastFire[key] = now; _globalLast = now; budgetConsume()
-    end
-    return ok
+local function uiGrad(p, c1, c2, rot)
+    local old = p:FindFirstChildWhichIsA("UIGradient")
+    if old then old:Destroy() end
+    local g = Instance.new("UIGradient")
+    g.Color    = ColorSequence.new(c1, c2)
+    g.Rotation = rot or 90
+    g.Parent   = p
+    return g
 end
 
--- ══════════════════════════════════════════════════════════════════
---  STATS + HELPERS
--- ══════════════════════════════════════════════════════════════════
-
-local StatNames = {
-    hunger  = {"Hunger","hunger","Food","food","HungerVal","HungerPercent"},
-    thirst  = {"Thirst","thirst","Water","water","ThirstVal"},
-    stamina = {"Stamina","stamina","Energy","energy","StaminaVal"},
-    growth  = {"Growth","growth","Grow","grow","GrowthVal","GrowthPercent","Grown"},
-    health  = {"Health","health"},
-    amber   = {"Amber","amber","Currency","currency","Coins","coins"},
-}
-
-local function getStat(char, names)
-    if not char then return nil end
-    for _, n in ipairs(names) do
-        local ok, v = pcall(function() return char:GetAttribute(n) end)
-        if ok and type(v) == "number" then return v end
-        local obj = char:FindFirstChild(n, true)
-        if obj and obj:IsA("ValueBase") then return obj.Value end
-    end
-    return nil
-end
-
-local function getChar() return lp.Character end
-local function getRoot()
-    local c = getChar(); if not c then return nil end
-    return c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("RootPart")
-end
-
--- ══════════════════════════════════════════════════════════════════
---  WORLD CACHE
--- ══════════════════════════════════════════════════════════════════
-
-local _npcCache, _playerCache = {}, {}
-local _scanAge = 0
-local SCAN_INTERVAL = 2.0
-
-local function refreshWorldCache()
-    _npcCache, _playerCache = {}, {}
-    for _, v in ipairs(Workspace:GetDescendants()) do
-        if v:IsA("Model") then
-            local h = v:FindFirstChildOfClass("Humanoid")
-            if h and h.Health > 0 then
-                if Players:GetPlayerFromCharacter(v) then
-                    _playerCache[#_playerCache+1] = v
-                else
-                    _npcCache[#_npcCache+1] = v
-                end
-            end
-        end
-    end
-end
-
-local function tickWorldCache(dt)
-    _scanAge = _scanAge + dt
-    if _scanAge >= SCAN_INTERVAL then _scanAge = 0; refreshWorldCache() end
-end
-
-local function nearestNPC(radius)
-    local root = getRoot(); if not root then return nil, math.huge end
-    local best, bd = nil, radius
-    for _, v in ipairs(_npcCache) do
-        local rp = v:FindFirstChild("HumanoidRootPart") or v:FindFirstChild("RootPart")
-        if rp then
-            local d = (rp.Position - root.Position).Magnitude
-            if d < bd then bd = d; best = v end
-        end
-    end
-    return best, bd
-end
-
-local function nearestPlayerChar(radius)
-    local root = getRoot(); if not root then return nil, math.huge end
-    local best, bd = nil, radius
-    for _, v in ipairs(_playerCache) do
-        if Players:GetPlayerFromCharacter(v) ~= lp then
-            local rp = v:FindFirstChild("HumanoidRootPart")
-            if rp then
-                local d = (rp.Position - root.Position).Magnitude
-                if d < bd then bd = d; best = v end
-            end
-        end
-    end
-    return best, bd
-end
-
--- ══════════════════════════════════════════════════════════════════
---  AUTO HUNT
--- ══════════════════════════════════════════════════════════════════
-
-local _lastBite, _nextBiteCD, _huntTarget = 0, 0.8, nil
-
-local function runAutoHunt(dt)
-    if not CFG.AutoHunt then _huntTarget = nil; return end
-    local root = getRoot(); if not root then return end
-    local tModel, tDist = nearestNPC(CFG.HuntRadius)
-    if not tModel and not CFG.HuntNPCOnly then
-        tModel, tDist = nearestPlayerChar(CFG.HuntRadius)
-    end
-    if not tModel then _huntTarget = nil; return end
-    _huntTarget = tModel
-    local tRP = tModel:FindFirstChild("HumanoidRootPart") or tModel:FindFirstChild("RootPart")
-    if not tRP then return end
-    if CFG.StealthHunt and tDist > 3 then
-        local dir = (tRP.Position - root.Position).Unit
-        local lerpT = gjitter(0.12, 0.3)
-        root.CFrame = root.CFrame:Lerp(
-            CFrame.new(root.Position:Lerp(tRP.Position - dir * gjitter(3.2, 0.2), lerpT),
-            tRP.Position), 1)
-    end
-    local now = tick()
-    if tDist <= CFG.HuntRadius and now - _lastBite > _nextBiteCD then
-        _lastBite = now
-        _nextBiteCD = gjitter(
-            (CFG.BiteCDMin + CFG.BiteCDMax) / 2,
-            (CFG.BiteCDMax - CFG.BiteCDMin) / (CFG.BiteCDMin + CFG.BiteCDMax)
+-- [BUG#1 FIX] tw определена, тут же создаём алиас tween
+local function tw(inst, props, dur, style, dir)
+    if not inst or not inst.Parent then return end
+    pcall(function()
+        local ti = TweenInfo.new(
+            dur   or 0.2,
+            style or Enum.EasingStyle.Quad,
+            dir   or Enum.EasingDirection.Out
         )
-        local noisyPos = posNoise(tRP.Position, 0.35)
-        if not fireRemote("Bite", tModel, noisyPos) then
-            if ENV.firetouchinterest then
-                local root2 = getRoot()
-                if root2 then pcall(function() firetouchinterest(root2, tRP, 0) end) end
-            end
+        TweenService:Create(inst, ti, props):Play()
+    end)
+end
+-- АЛИАС — v6 вызывал tween() которая не была объявлена
+local tween = tw
+
+local function mkLabel(parent, text, sz, font, color, xalign, yalign)
+    local l = Instance.new("TextLabel")
+    l.Text               = text or ""
+    l.TextSize           = sz   or 13
+    l.Font               = font or Enum.Font.GothamMedium
+    l.TextColor3         = color or T.Text
+    l.BackgroundTransparency = 1
+    l.TextXAlignment     = xalign or Enum.TextXAlignment.Left
+    l.TextYAlignment     = yalign or Enum.TextYAlignment.Center
+    l.TextWrapped        = false
+    l.TextTruncate       = Enum.TextTruncate.AtEnd
+    l.Parent             = parent
+    return l
+end
+
+-- ============================================================
+-- 5. КОРНЕВОЙ GUI
+-- ============================================================
+pcall(function()
+    local old = CoreGui:FindFirstChild("FERAL_V7")
+    if old then old:Destroy() end
+    -- убираем и v6 если остался
+    local old6 = CoreGui:FindFirstChild("FERAL_V6")
+    if old6 then old6:Destroy() end
+    local old2 = PlayerGui:FindFirstChild("FERAL_V7")
+    if old2 then old2:Destroy() end
+    local old62 = PlayerGui:FindFirstChild("FERAL_V6")
+    if old62 then old62:Destroy() end
+end)
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name           = "FERAL_V7"
+ScreenGui.ResetOnSpawn   = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.DisplayOrder   = 9999
+ScreenGui.IgnoreGuiInset = true
+
+local guiProtected = false
+pcall(function()
+    if syn and syn.protect_gui then
+        syn.protect_gui(ScreenGui); guiProtected = true
+    end
+end)
+pcall(function()
+    if not guiProtected and protect_gui then
+        protect_gui(ScreenGui); guiProtected = true
+    end
+end)
+ScreenGui.Parent = guiProtected and CoreGui or PlayerGui
+
+-- ============================================================
+-- 6. BLUR
+-- ============================================================
+local Blur = Instance.new("BlurEffect")
+Blur.Size   = 0
+Blur.Parent = Lighting
+
+local function setBlur(on)
+    tw(Blur, {Size = on and 10 or 0}, 0.3)
+end
+
+-- ============================================================
+-- 7. ГЛАВНОЕ ОКНО  (mobile-first: 460×490)
+-- ============================================================
+local W_FULL = UDim2.new(0, 460, 0, 490)
+local W_MINI = UDim2.new(0, 460, 0,  52)
+local isMinimized = false
+local isClosed    = false
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name                   = "MainFrame"
+MainFrame.Size                   = UDim2.new(0, 0, 0, 0)
+MainFrame.Position               = UDim2.new(0.5, -230, 0.5, -245)
+MainFrame.BackgroundColor3       = T.Bg
+MainFrame.BackgroundTransparency = 0.06
+MainFrame.BorderSizePixel        = 0
+MainFrame.Active                 = true
+MainFrame.Draggable              = true
+MainFrame.Parent                 = ScreenGui
+uiCorner(MainFrame, 18)
+uiStroke(MainFrame, T.Stroke, 1, 0.08)
+
+-- Декоративный внутренний ореол
+local GlassInner = Instance.new("Frame")
+GlassInner.Size               = UDim2.new(1, -4, 1, -4)
+GlassInner.Position           = UDim2.new(0, 2, 0, 2)
+GlassInner.BackgroundColor3   = Color3.new(1, 1, 1)
+GlassInner.BackgroundTransparency = 0.97
+GlassInner.BorderSizePixel    = 0
+GlassInner.ZIndex             = 0
+GlassInner.Parent             = MainFrame
+uiCorner(GlassInner, 16)
+
+-- [BUG#5 FIX] Shadow — Frame-based вместо устаревшего ImageLabel asset
+local ShadowFrame = Instance.new("Frame")
+ShadowFrame.Size               = UDim2.new(1, 40, 1, 40)
+ShadowFrame.Position           = UDim2.new(0, -20, 0, -20)
+ShadowFrame.BackgroundColor3   = Color3.new(0, 0, 0)
+ShadowFrame.BackgroundTransparency = 0.65
+ShadowFrame.BorderSizePixel    = 0
+ShadowFrame.ZIndex             = -1
+ShadowFrame.Parent             = MainFrame
+uiCorner(ShadowFrame, 24)
+
+-- ============================================================
+-- 8. ЗАГОЛОВОК
+-- ============================================================
+local TitleBar = Instance.new("Frame")
+TitleBar.Size                   = UDim2.new(1, 0, 0, 52)
+TitleBar.BackgroundColor3       = T.Surface
+TitleBar.BackgroundTransparency = 0.1
+TitleBar.BorderSizePixel        = 0
+TitleBar.Parent                 = MainFrame
+uiCorner(TitleBar, 18)
+uiGrad(TitleBar, T.SurfaceHi, T.Surface, 90)
+
+local TitleFix = Instance.new("Frame")
+TitleFix.Size               = UDim2.new(1, 0, 0, 20)
+TitleFix.Position           = UDim2.new(0, 0, 1, -20)
+TitleFix.BackgroundColor3   = T.Surface
+TitleFix.BackgroundTransparency = 0.1
+TitleFix.BorderSizePixel    = 0
+TitleFix.Parent             = TitleBar
+
+local AccentLine = Instance.new("Frame")
+AccentLine.Size             = UDim2.new(1, 0, 0, 2)
+AccentLine.Position         = UDim2.new(0, 0, 1, -1)
+AccentLine.BackgroundColor3 = T.Accent
+AccentLine.BorderSizePixel  = 0
+AccentLine.Parent           = TitleBar
+uiGrad(AccentLine, T.AccentGlow, T.AccentDim, 0)
+
+task.spawn(function()
+    local rev = false
+    while ScreenGui.Parent do
+        tw(AccentLine, {BackgroundTransparency = rev and 0.4 or 0}, 1.0,
+            Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+        rev = not rev
+        task.wait(1.0)
+    end
+end)
+
+local IconBg = Instance.new("Frame")
+IconBg.Size               = UDim2.new(0, 32, 0, 32)
+IconBg.Position           = UDim2.new(0, 10, 0.5, -16)
+IconBg.BackgroundColor3   = T.Accent
+IconBg.BorderSizePixel    = 0
+IconBg.Parent             = TitleBar
+uiCorner(IconBg, 9)
+uiGrad(IconBg, T.AccentGlow, T.AccentDim, 135)
+
+local IconLbl = mkLabel(IconBg, "🐾", 16, Enum.Font.GothamBold, T.Bg,
+    Enum.TextXAlignment.Center, Enum.TextYAlignment.Center)
+IconLbl.Size = UDim2.new(1, 0, 1, 0)
+
+local TitleLbl = mkLabel(TitleBar, "FERAL", 18, Enum.Font.GothamBold, T.Accent)
+TitleLbl.Size     = UDim2.new(0, 72, 1, 0)
+TitleLbl.Position = UDim2.new(0, 50, 0, 0)
+
+local SubLbl = mkLabel(TitleBar, "v7 · KANGAROO BUILD", 11, Enum.Font.Gotham, T.TextDim)
+SubLbl.Size     = UDim2.new(0, 180, 0, 18)
+SubLbl.Position = UDim2.new(0, 50, 0.5, 2)
+
+local FpsLbl = mkLabel(TitleBar, "60 FPS", 11, Enum.Font.GothamMedium, T.TextDim,
+    Enum.TextXAlignment.Right)
+FpsLbl.Size     = UDim2.new(0, 72, 1, 0)
+FpsLbl.Position = UDim2.new(1, -178, 0, 0)
+
+local StatusDot = Instance.new("Frame")
+StatusDot.Size             = UDim2.new(0, 9, 0, 9)
+StatusDot.Position         = UDim2.new(1, -160, 0.5, -4)
+StatusDot.BackgroundColor3 = T.Success
+StatusDot.BorderSizePixel  = 0
+StatusDot.Parent           = TitleBar
+uiCorner(StatusDot, 5)
+
+do
+    local pt = TweenService:Create(StatusDot,
+        TweenInfo.new(0.9, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+        {BackgroundTransparency = 0.65})
+    pt:Play()
+end
+
+local function mkCtrlBtn(text, col, xRight)
+    local btn = Instance.new("TextButton")
+    btn.Size                   = UDim2.new(0, 36, 0, 36)
+    btn.Position               = UDim2.new(1, xRight, 0.5, -18)
+    btn.BackgroundColor3       = T.SurfaceHi
+    btn.BackgroundTransparency = 0.3
+    btn.Text                   = text
+    btn.TextColor3             = col
+    btn.Font                   = Enum.Font.GothamBold
+    btn.TextSize               = 15
+    btn.Parent                 = TitleBar
+    uiCorner(btn, 9)
+    uiStroke(btn, T.Stroke, 1, 0.3)
+    Conn(btn.MouseEnter, function() tw(btn, {BackgroundColor3 = T.SurfaceHov}, 0.12) end)
+    Conn(btn.MouseLeave, function() tw(btn, {BackgroundColor3 = T.SurfaceHi}, 0.12) end)
+    return btn
+end
+
+local MinBtn   = mkCtrlBtn("—", T.Text,   -84)
+local CloseBtn = mkCtrlBtn("✕", T.Danger, -44)
+
+-- ============================================================
+-- 9. БОКОВАЯ ПАНЕЛЬ
+-- ============================================================
+local Sidebar = Instance.new("Frame")
+Sidebar.Size                   = UDim2.new(0, 112, 1, -64)
+Sidebar.Position               = UDim2.new(0, 8, 0, 56)
+Sidebar.BackgroundColor3       = T.Surface
+Sidebar.BackgroundTransparency = 0.1
+Sidebar.BorderSizePixel        = 0
+Sidebar.Parent                 = MainFrame
+uiCorner(Sidebar, 12)
+uiStroke(Sidebar, T.Stroke, 1, 0.2)
+
+local SideLayout = Instance.new("UIListLayout")
+SideLayout.Padding   = UDim.new(0, 5)
+SideLayout.SortOrder = Enum.SortOrder.LayoutOrder
+SideLayout.Parent    = Sidebar
+uiPad(Sidebar, 8, 8, 6, 6)
+
+local SideHead = Instance.new("Frame")
+SideHead.Size               = UDim2.new(1, 0, 0, 28)
+SideHead.BackgroundColor3   = T.Accent
+SideHead.BackgroundTransparency = 0.05
+SideHead.BorderSizePixel    = 0
+SideHead.LayoutOrder        = 1
+SideHead.Parent             = Sidebar
+uiCorner(SideHead, 8)
+uiGrad(SideHead, T.AccentGlow, T.AccentDim, 135)
+
+local SideHeadLbl = mkLabel(SideHead, "МЕНЮ", 11, Enum.Font.GothamBold, T.Bg,
+    Enum.TextXAlignment.Center, Enum.TextYAlignment.Center)
+SideHeadLbl.Size = UDim2.new(1, 0, 1, 0)
+
+-- ============================================================
+-- 10. КОНТЕНТ
+-- ============================================================
+local ContentArea = Instance.new("ScrollingFrame")
+ContentArea.Size                 = UDim2.new(1, -132, 1, -64)
+ContentArea.Position             = UDim2.new(0, 128, 0, 56)
+ContentArea.BackgroundTransparency = 1
+ContentArea.BorderSizePixel      = 0
+ContentArea.ScrollBarThickness   = 3
+ContentArea.ScrollBarImageColor3 = T.Accent
+ContentArea.CanvasSize           = UDim2.new(0, 0, 0, 0)
+ContentArea.AutomaticCanvasSize  = Enum.AutomaticSize.Y
+ContentArea.Parent               = MainFrame
+
+local ContentLayout = Instance.new("UIListLayout")
+ContentLayout.Padding   = UDim.new(0, 8)
+ContentLayout.SortOrder = Enum.SortOrder.LayoutOrder
+ContentLayout.Parent    = ContentArea
+uiPad(ContentArea, 8, 8, 6, 6)
+
+-- ============================================================
+-- 11. TOAST СИСТЕМА
+-- ============================================================
+local ToastFrame = Instance.new("Frame")
+ToastFrame.Size                   = UDim2.new(0, 280, 0, 46)
+ToastFrame.Position               = UDim2.new(0.5, -140, 1, 70)
+ToastFrame.BackgroundColor3       = T.SurfaceHi
+ToastFrame.BackgroundTransparency = 0.08
+ToastFrame.BorderSizePixel        = 0
+ToastFrame.ZIndex                 = 30
+ToastFrame.Parent                 = ScreenGui
+uiCorner(ToastFrame, 12)
+uiStroke(ToastFrame, T.Accent, 1, 0.15)
+uiGrad(ToastFrame, T.SurfaceHov, T.Surface, 90)
+
+local ToastIconLbl = mkLabel(ToastFrame, "⚡", 20, Enum.Font.GothamBold, T.Accent,
+    Enum.TextXAlignment.Center, Enum.TextYAlignment.Center)
+ToastIconLbl.Size     = UDim2.new(0, 44, 1, 0)
+ToastIconLbl.Position = UDim2.new(0, 0, 0, 0)
+
+local ToastTextLbl = mkLabel(ToastFrame, "", 12, Enum.Font.GothamMedium, T.Text)
+ToastTextLbl.Size     = UDim2.new(1, -50, 1, 0)
+ToastTextLbl.Position = UDim2.new(0, 46, 0, 0)
+
+local toastBusy  = false
+local toastQueue = {}
+
+local function processToast()
+    if toastBusy or #toastQueue == 0 then return end
+    toastBusy = true
+    local item = table.remove(toastQueue, 1)
+    ToastTextLbl.Text        = item.msg
+    ToastIconLbl.Text        = item.icon or "⚡"
+    ToastIconLbl.TextColor3  = item.col  or T.Accent
+    uiGrad(ToastFrame, item.col or T.Accent, T.SurfaceHi, 90)
+    tw(ToastFrame, {Position = UDim2.new(0.5, -140, 1, -60)}, 0.28,
+        Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    task.delay(2.0, function()
+        tw(ToastFrame, {Position = UDim2.new(0.5, -140, 1, 70)}, 0.22)
+        task.wait(0.28)
+        toastBusy = false
+        processToast()
+    end)
+end
+
+local function showToast(msg, icon, col)
+    table.insert(toastQueue, {msg=msg, icon=icon, col=col})
+    processToast()
+end
+
+-- ============================================================
+-- 12. TAB-СИСТЕМА
+-- ============================================================
+local Tabs      = {}
+local ActiveTab = nil
+
+local TabDef = {
+    {name="Бой",       icon="⚔",  order=2},
+    {name="Выживание", icon="🫀", order=3},
+    {name="Фарм",      icon="🌾", order=4},
+    {name="ESP",       icon="👁",  order=5},
+    {name="Визуал",    icon="✨", order=6},
+    {name="Безопасность", icon="🛡", order=7},
+}
+
+local function registerTab(def)
+    local btn = Instance.new("TextButton")
+    btn.Size                   = UDim2.new(1, 0, 0, 40)
+    btn.BackgroundColor3       = T.Bg
+    btn.BackgroundTransparency = 0.3
+    btn.Text                   = def.icon .. " " .. def.name
+    btn.TextColor3             = T.TextDim
+    btn.Font                   = Enum.Font.GothamMedium
+    btn.TextSize               = 12
+    btn.TextXAlignment         = Enum.TextXAlignment.Left
+    btn.LayoutOrder            = def.order
+    btn.Parent                 = Sidebar
+    uiCorner(btn, 9)
+    uiPad(btn, 0, 0, 10, 0)
+
+    Conn(btn.MouseEnter, function()
+        if ActiveTab ~= def.name then
+            tw(btn, {BackgroundColor3 = T.SurfaceHov, TextColor3 = T.Text}, 0.12)
         end
+    end)
+    Conn(btn.MouseLeave, function()
+        if ActiveTab ~= def.name then
+            tw(btn, {BackgroundColor3 = T.Bg, TextColor3 = T.TextDim}, 0.12)
+        end
+    end)
+
+    Tabs[def.name] = {button = btn, contents = {}}
+    return Tabs[def.name]
+end
+
+local function setTab(name)
+    ActiveTab = name
+    for tName, tData in pairs(Tabs) do
+        local active = (tName == name)
+        tw(tData.button, {
+            BackgroundColor3 = active and T.SurfaceHi or T.Bg,
+            TextColor3       = active and T.Accent    or T.TextDim,
+        }, 0.15)
+        for _, item in ipairs(tData.contents) do
+            pcall(function() item.Visible = active end)
+        end
+    end
+    ContentArea.CanvasPosition = Vector2.new(0, 0)
+end
+
+for _, def in ipairs(TabDef) do
+    registerTab(def)
+    Conn(Tabs[def.name].button.MouseButton1Click, function() setTab(def.name) end)
+end
+
+-- ============================================================
+-- 13. ФАБРИКА ВИДЖЕТОВ
+-- ============================================================
+local sectionOrder = 0
+
+local function createSection(tabName, label)
+    sectionOrder = sectionOrder + 1
+    local sec = Instance.new("Frame")
+    sec.Size               = UDim2.new(1, 0, 0, 22)
+    sec.BackgroundTransparency = 1
+    sec.BorderSizePixel    = 0
+    sec.LayoutOrder        = sectionOrder
+    sec.Parent             = ContentArea
+
+    local line = Instance.new("Frame")
+    line.Size              = UDim2.new(1, 0, 0, 1)
+    line.Position          = UDim2.new(0, 0, 0.5, 0)
+    line.BackgroundColor3  = T.Stroke
+    line.BackgroundTransparency = 0.3
+    line.BorderSizePixel   = 0
+    line.Parent            = sec
+
+    local lbl = mkLabel(sec, " " .. label .. " ", 10, Enum.Font.GothamBold, T.TextDim,
+        Enum.TextXAlignment.Center)
+    lbl.Size                 = UDim2.new(0, 110, 1, 0)
+    lbl.Position             = UDim2.new(0.5, -55, 0, 0)
+    lbl.BackgroundColor3     = T.Bg
+    lbl.BackgroundTransparency = 0.06
+
+    table.insert(Tabs[tabName].contents, sec)
+    sec.Visible = (ActiveTab == tabName)
+    return sec
+end
+
+local function createToggle(tabName, name, key, onChanged)
+    sectionOrder = sectionOrder + 1
+
+    local container = Instance.new("Frame")
+    container.Size               = UDim2.new(1, 0, 0, 48)
+    container.BackgroundColor3   = T.Surface
+    container.BackgroundTransparency = 0.08
+    container.BorderSizePixel    = 0
+    container.LayoutOrder        = sectionOrder
+    container.Parent             = ContentArea
+    uiCorner(container, 10)
+    uiStroke(container, T.Stroke, 1, 0.25)
+
+    Conn(container.MouseEnter, function()
+        tw(container, {BackgroundColor3 = T.SurfaceHov}, 0.12)
+    end)
+    Conn(container.MouseLeave, function()
+        tw(container, {BackgroundColor3 = T.Surface}, 0.12)
+    end)
+
+    local lbl = mkLabel(container, name, 13, Enum.Font.GothamMedium, T.Text)
+    lbl.Size     = UDim2.new(1, -68, 1, 0)
+    lbl.Position = UDim2.new(0, 14, 0, 0)
+
+    local track = Instance.new("Frame")
+    track.Size               = UDim2.new(0, 44, 0, 22)
+    track.Position           = UDim2.new(1, -56, 0.5, -11)
+    track.BackgroundColor3   = T.Bg
+    track.BackgroundTransparency = 0.1
+    track.BorderSizePixel    = 0
+    track.Parent             = container
+    uiCorner(track, 11)
+    uiStroke(track, T.Stroke, 1, 0.3)
+
+    local knob = Instance.new("Frame")
+    knob.Size              = UDim2.new(0, 18, 0, 18)
+    knob.Position          = UDim2.new(0, 2, 0.5, -9)
+    knob.BackgroundColor3  = T.TextDim
+    knob.BorderSizePixel   = 0
+    knob.Parent            = track
+    uiCorner(knob, 9)
+
+    local clickArea = Instance.new("TextButton")
+    clickArea.Size               = UDim2.new(1, 0, 1, 0)
+    clickArea.BackgroundTransparency = 1
+    clickArea.Text               = ""
+    clickArea.ZIndex             = 2
+    clickArea.Parent             = container
+
+    local isOn = State[key] or false
+
+    local function refresh()
+        tw(track, {BackgroundColor3 = isOn and T.Accent or T.Bg}, 0.18)
+        tw(knob, {
+            Position         = isOn and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9),
+            BackgroundColor3 = isOn and T.Text or T.TextDim,
+        }, 0.18)
+    end
+    refresh()
+
+    Conn(clickArea.MouseButton1Click, function()
+        isOn       = not isOn
+        State[key] = isOn
+        refresh()
+        if onChanged then pcall(onChanged, isOn) end
+        showToast(name .. (isOn and " — ВКЛ" or " — ВЫКЛ"),
+            isOn and "✓" or "✗",
+            isOn and T.Success or T.Danger)
+    end)
+
+    table.insert(Tabs[tabName].contents, container)
+    container.Visible = (ActiveTab == tabName)
+    return container
+end
+
+-- Слайдер с шагом и форматированным выводом
+local function createSlider(tabName, name, key, min, max, suffix, onChanged, step)
+    step = step or 1
+    sectionOrder = sectionOrder + 1
+
+    local container = Instance.new("Frame")
+    container.Size               = UDim2.new(1, 0, 0, 58)
+    container.BackgroundColor3   = T.Surface
+    container.BackgroundTransparency = 0.08
+    container.BorderSizePixel    = 0
+    container.LayoutOrder        = sectionOrder
+    container.Parent             = ContentArea
+    uiCorner(container, 10)
+    uiStroke(container, T.Stroke, 1, 0.25)
+
+    -- форматирование: если step < 1, показываем один знак после запятой
+    local function fmt(v)
+        if step < 1 then
+            return string.format("%.1f", v)
+        end
+        return tostring(v)
+    end
+
+    local lbl = mkLabel(container,
+        name .. ": " .. fmt(State[key] or min) .. " " .. (suffix or ""),
+        12, Enum.Font.GothamMedium, T.Text)
+    lbl.Size     = UDim2.new(1, -20, 0, 26)
+    lbl.Position = UDim2.new(0, 14, 0, 6)
+
+    local barBg = Instance.new("Frame")
+    barBg.Size               = UDim2.new(1, -28, 0, 7)
+    barBg.Position           = UDim2.new(0, 14, 1, -20)
+    barBg.BackgroundColor3   = T.Bg
+    barBg.BackgroundTransparency = 0.12
+    barBg.BorderSizePixel    = 0
+    barBg.Parent             = container
+    uiCorner(barBg, 4)
+
+    local barFill = Instance.new("Frame")
+    barFill.Size             = UDim2.new(0, 0, 1, 0)
+    barFill.BackgroundColor3 = T.Accent
+    barFill.BorderSizePixel  = 0
+    barFill.Parent           = barBg
+    uiCorner(barFill, 4)
+    uiGrad(barFill, T.AccentGlow, T.AccentDim, 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size             = UDim2.new(0, 16, 0, 16)
+    knob.AnchorPoint      = Vector2.new(0.5, 0.5)
+    knob.Position         = UDim2.new(0, 0, 0.5, 0)
+    knob.BackgroundColor3 = T.Text
+    knob.BorderSizePixel  = 0
+    knob.ZIndex           = 2
+    knob.Parent           = barBg
+    uiCorner(knob, 8)
+
+    local dragArea = Instance.new("TextButton")
+    dragArea.Size               = UDim2.new(1, 0, 1, 20)
+    dragArea.Position           = UDim2.new(0, 0, 0, -10)
+    dragArea.BackgroundTransparency = 1
+    dragArea.Text               = ""
+    dragArea.ZIndex             = 3
+    dragArea.Parent             = barBg
+
+    local curVal = State[key] or min
+    local function setValue(v)
+        -- snap to step
+        v = math.clamp(math.round(v / step) * step, min, max)
+        -- round to avoid float noise
+        v = math.round(v * 100) / 100
+        if v == curVal then return end
+        curVal     = v
+        State[key] = v
+        local a    = (v - min) / (max - min)
+        barFill.Size     = UDim2.new(a, 0, 1, 0)
+        knob.Position    = UDim2.new(a, 0, 0.5, 0)
+        lbl.Text         = name .. ": " .. fmt(v) .. " " .. (suffix or "")
+        if onChanged then pcall(onChanged, v) end
+    end
+    setValue(curVal)
+
+    local function fromInput(inp)
+        local relX = inp.Position.X - barBg.AbsolutePosition.X
+        setValue(min + (max - min) * math.clamp(relX / math.max(barBg.AbsoluteSize.X, 1), 0, 1))
+    end
+
+    local dragging = false
+    Conn(dragArea.InputBegan, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1
+        or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = true; fromInput(i)
+        end
+    end)
+    Conn(UserInputSvc.InputChanged, function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement
+            or i.UserInputType == Enum.UserInputType.Touch) then
+            fromInput(i)
+        end
+    end)
+    Conn(UserInputSvc.InputEnded, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1
+        or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+
+    table.insert(Tabs[tabName].contents, container)
+    container.Visible = (ActiveTab == tabName)
+    return container
+end
+
+-- Кнопка-действие (NEW v7)
+local function createButton(tabName, name, icon, onPress)
+    sectionOrder = sectionOrder + 1
+
+    local container = Instance.new("TextButton")
+    container.Size               = UDim2.new(1, 0, 0, 44)
+    container.BackgroundColor3   = T.SurfaceHi
+    container.BackgroundTransparency = 0.1
+    container.BorderSizePixel    = 0
+    container.LayoutOrder        = sectionOrder
+    container.Text               = (icon or "") .. "  " .. name
+    container.TextColor3         = T.Accent
+    container.Font               = Enum.Font.GothamBold
+    container.TextSize           = 13
+    container.TextXAlignment     = Enum.TextXAlignment.Center
+    container.Parent             = ContentArea
+    uiCorner(container, 10)
+    uiStroke(container, T.Accent, 1, 0.5)
+
+    Conn(container.MouseEnter, function()
+        tw(container, {BackgroundColor3 = T.SurfaceHov}, 0.12)
+    end)
+    Conn(container.MouseLeave, function()
+        tw(container, {BackgroundColor3 = T.SurfaceHi}, 0.12)
+    end)
+    Conn(container.MouseButton1Click, function()
+        tw(container, {BackgroundColor3 = T.Accent}, 0.08)
+        task.delay(0.12, function()
+            tw(container, {BackgroundColor3 = T.SurfaceHi}, 0.12)
+        end)
+        if onPress then pcall(onPress) end
+    end)
+
+    table.insert(Tabs[tabName].contents, container)
+    container.Visible = (ActiveTab == tabName)
+    return container
+end
+
+-- ============================================================
+-- 14. НАПОЛНЕНИЕ ТАБОВ
+-- ============================================================
+-- БОЙ
+createSection("Бой", "⚔  COMBAT")
+createToggle("Бой", "Kill Aura",          "KillAura")
+createSlider("Бой", "Радиус Aura",        "KillAuraRange", 5, 60, "u", nil, 1)
+createToggle("Бой", "Дальность укуса",    "BiteReach")
+createToggle("Бой", "Расширить хитбокс", "HitboxExpander")
+
+-- ВЫЖИВАНИЕ
+createSection("Выживание", "🫀  SURVIVAL")
+createToggle("Выживание", "Бесконечная стамина", "InfStamina")
+createToggle("Выживание", "Авто-еда",            "AutoEat")
+createToggle("Выживание", "Авто-питьё",          "AutoDrink")
+createToggle("Выживание", "Авто-охота",          "AutoHunt")
+createToggle("Выживание", "Авто-возрождение",    "AutoRevive")
+createToggle("Выживание", "Авто-лечение",        "AutoHeal")       -- NEW v7
+createSlider("Выживание", "HP порог лечения",    "AutoHealThresh", 10, 90, "%", nil, 5) -- NEW v7
+createSection("Выживание", "🏃  MOVEMENT")
+createToggle("Выживание", "Авто-спринт",         "AutoSprint")
+createToggle("Выживание", "Буст скорости",       "SpeedBoost")
+createSlider("Выживание", "Множитель скорости",  "SpeedMult", 1.0, 3.5, "x", nil, 0.1)
+
+-- ФАРМ
+createSection("Фарм", "🌾  FARM")
+createToggle("Фарм", "Авто-янтарь",        "AutoAmber")
+createToggle("Фарм", "Телепорт к янтарю", "TeleportAmber")  -- NEW v7
+createToggle("Фарм", "Авто-квесты",       "AutoQuest")
+createToggle("Фарм", "Авто-награды",      "AutoClaim")
+
+-- ESP
+createSection("ESP", "👁  ENTITIES")
+createToggle("ESP", "ESP Игроков",          "PlayerESP")
+createToggle("ESP", "ESP NPC",              "NpcESP")
+createToggle("ESP", "ESP Туш",              "CarcassESP")
+createToggle("ESP", "ESP Янтаря",           "AmberESP")
+createSection("ESP", "⚙  OPTIONS")
+createToggle("ESP", "Показывать дистанцию", "ShowDist")
+createToggle("ESP", "Показывать HP",        "ShowHealth")     -- NEW v7
+
+-- ВИЗУАЛ
+createSection("Визуал", "🌍  WORLD")
+createToggle("Визуал", "Всегда день",     "AlwaysDay")
+createToggle("Визуал", "Убрать туман",   "NoFog")
+createToggle("Визуал", "Полная яркость", "Fullbright")
+createSection("Визуал", "🔧  MISC")
+createToggle("Визуал", "Noclip",          "Noclip")           -- NEW v7
+
+-- БЕЗОПАСНОСТЬ
+createSection("Безопасность", "🛡  SECURITY")
+createToggle("Безопасность", "Staff Detect", "StaffDetect")
+createSection("Безопасность", "⚡  ACTIONS")
+createButton("Безопасность", "Быстрый реконнект", "🔄", function()  -- NEW v7
+    showToast("Реконнект...", "🔄", T.Warning)
+    task.delay(1.2, function()
+        pcall(function()
+            game:GetService("TeleportService"):Teleport(game.PlaceId, LP)
+        end)
+    end)
+end)
+
+setTab("Бой")
+
+-- ============================================================
+-- 15. STAFF DETECT PANEL
+-- ============================================================
+local StaffListFrame = Instance.new("ScrollingFrame")
+StaffListFrame.Size                 = UDim2.new(1, 0, 0, 120)
+StaffListFrame.BackgroundColor3     = T.Bg
+StaffListFrame.BackgroundTransparency = 0.1
+StaffListFrame.BorderSizePixel      = 0
+StaffListFrame.ScrollBarThickness   = 2
+StaffListFrame.ScrollBarImageColor3 = T.Staff
+StaffListFrame.CanvasSize           = UDim2.new(0, 0, 0, 0)
+StaffListFrame.AutomaticCanvasSize  = Enum.AutomaticSize.Y
+StaffListFrame.LayoutOrder          = sectionOrder + 1
+StaffListFrame.Parent               = ContentArea
+uiCorner(StaffListFrame, 10)
+uiStroke(StaffListFrame, T.Staff, 1, 0.3)
+
+local StaffListLayout = Instance.new("UIListLayout")
+StaffListLayout.Padding   = UDim.new(0, 4)
+StaffListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+StaffListLayout.Parent    = StaffListFrame
+uiPad(StaffListFrame, 6, 6, 8, 8)
+
+local StaffEmpty = mkLabel(StaffListFrame, "👥  Нет стаффа в сессии", 12,
+    Enum.Font.GothamMedium, T.TextDim, Enum.TextXAlignment.Center)
+StaffEmpty.Size = UDim2.new(1, 0, 0, 24)
+
+table.insert(Tabs["Безопасность"].contents, StaffListFrame)
+StaffListFrame.Visible = (ActiveTab == "Безопасность")
+
+local detectedStaff = {}
+
+-- NEW v7: звуковой алерт при staff detect
+local function playStaffAlert()
+    pcall(function()
+        local s = Instance.new("Sound")
+        s.SoundId = "rbxassetid://131961136"  -- стандартный системный звук Roblox
+        s.Volume  = 0.6
+        s.Parent  = SoundService
+        s:Play()
+        game:GetService("Debris"):AddItem(s, 3)
+    end)
+end
+
+local function addStaffEntry(player, reason)
+    if detectedStaff[player.UserId] then return end
+    detectedStaff[player.UserId] = true
+    StaffEmpty.Visible = false
+
+    local row = Instance.new("Frame")
+    row.Size               = UDim2.new(1, 0, 0, 30)
+    row.BackgroundColor3   = T.SurfaceHi
+    row.BackgroundTransparency = 0.1
+    row.BorderSizePixel    = 0
+    row.Parent             = StaffListFrame
+    uiCorner(row, 7)
+    uiStroke(row, T.Staff, 1, 0.3)
+
+    local dot = Instance.new("Frame")
+    dot.Size               = UDim2.new(0, 8, 0, 8)
+    dot.Position           = UDim2.new(0, 6, 0.5, -4)
+    dot.BackgroundColor3   = T.Staff
+    dot.BorderSizePixel    = 0
+    dot.Parent             = row
+    uiCorner(dot, 4)
+
+    local info = mkLabel(row,
+        "⚠ " .. player.Name .. "  [" .. reason .. "]",
+        11, Enum.Font.GothamMedium, T.Staff)
+    info.Size     = UDim2.new(1, -20, 1, 0)
+    info.Position = UDim2.new(0, 18, 0, 0)
+
+    showToast("STAFF: " .. player.Name .. " (" .. reason .. ")", "🛡", T.Staff)
+    playStaffAlert()  -- NEW v7
+end
+
+-- ============================================================
+-- 16. УПРАВЛЕНИЕ ОКНОМ
+-- ============================================================
+local function applyMin(state)
+    isMinimized = state
+    -- [BUG#1 FIX] теперь tween = tw, работает корректно
+    tween(MainFrame, {Size = state and W_MINI or W_FULL}, 0.3,
+        Enum.EasingStyle.Back, state and Enum.EasingDirection.In or Enum.EasingDirection.Out)
+    for _, ch in ipairs(MainFrame:GetChildren()) do
+        if ch ~= TitleBar and ch ~= ShadowFrame and ch ~= GlassInner
+        and ch:IsA("GuiObject") then
+            ch.Visible = not state
+        end
+    end
+    setBlur(not state and not isClosed)
+    MinBtn.Text = state and "+" or "—"
+end
+
+Conn(MinBtn.MouseButton1Click, function() applyMin(not isMinimized) end)
+
+local OpenBtn = Instance.new("TextButton")
+OpenBtn.Size                   = UDim2.new(0, 56, 0, 56)
+OpenBtn.Position               = UDim2.new(0, 14, 0.5, -28)
+OpenBtn.BackgroundColor3       = T.Accent
+OpenBtn.Text                   = "🐾"
+OpenBtn.TextColor3             = T.Bg
+OpenBtn.Font                   = Enum.Font.GothamBold
+OpenBtn.TextSize               = 26
+OpenBtn.Visible                = false
+OpenBtn.ZIndex                 = 10
+OpenBtn.Parent                 = ScreenGui
+uiCorner(OpenBtn, 28)
+uiStroke(OpenBtn, T.AccentDim, 2)
+uiGrad(OpenBtn, T.AccentGlow, T.AccentDim, 45)
+
+do
+    local pt = TweenService:Create(OpenBtn,
+        TweenInfo.new(1.3, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+        {Size = UDim2.new(0, 60, 0, 60), Position = UDim2.new(0, 12, 0.5, -30)})
+    pt:Play()
+end
+
+Conn(CloseBtn.MouseButton1Click, function()
+    isClosed    = true
+    isMinimized = false
+    setBlur(false)
+    tween(MainFrame, {Size = UDim2.new(0, 0, 0, 0)}, 0.22,
+        Enum.EasingStyle.Back, Enum.EasingDirection.In)
+    task.delay(0.25, function()
+        MainFrame.Visible = false
+        MainFrame.Size    = W_FULL
+        OpenBtn.Visible   = true
+    end)
+end)
+
+Conn(OpenBtn.MouseButton1Click, function()
+    if not isClosed then return end
+    isClosed          = false
+    MainFrame.Visible = true
+    MainFrame.Size    = UDim2.new(0, 0, 0, 0)
+    tween(MainFrame, {Size = W_FULL}, 0.32,
+        Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    OpenBtn.Visible   = false
+    setBlur(true)
+    showToast("FERAL v7 активирован", "🐾", T.Accent)
+end)
+
+-- ============================================================
+-- 17. ESP СИСТЕМА
+-- ============================================================
+local ESPCache = {}  -- [model] = {hl, bb}
+
+local function removeESP(model)
+    local d = ESPCache[model]
+    if not d then return end
+    pcall(function() if d.hl and d.hl.Parent then d.hl:Destroy() end end)
+    pcall(function() if d.bb and d.bb.Parent then d.bb:Destroy() end end)
+    ESPCache[model] = nil
+end
+
+local function clearESP()
+    local keys = {}
+    for m in pairs(ESPCache) do table.insert(keys, m) end
+    for _, m in ipairs(keys) do removeESP(m) end
+end
+
+local function applyESP(model, color)
+    if not model or not model.Parent then return end
+    if ESPCache[model] then return end
+
+    local hl = Instance.new("Highlight")
+    hl.FillColor          = color
+    hl.FillTransparency   = 0.52
+    hl.OutlineColor       = color
+    hl.OutlineTransparency = 0.0
+    hl.DepthMode          = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Adornee            = model
+    hl.Parent             = CoreGui
+
+    local hrp = model:FindFirstChild("HumanoidRootPart")
+        or model:FindFirstChildWhichIsA("BasePart")
+    local bb
+    if hrp then
+        bb = Instance.new("BillboardGui")
+        bb.Size         = UDim2.new(0, 100, 0, 52)  -- wider for health bar
+        bb.AlwaysOnTop  = true
+        bb.StudsOffset  = Vector3.new(0, 3.5, 0)
+        bb.Adornee      = hrp
+        bb.Parent       = CoreGui
+
+        local nameL = mkLabel(bb, model.Name, 11, Enum.Font.GothamBold, color,
+            Enum.TextXAlignment.Center)
+        nameL.Size                   = UDim2.new(1, 0, 0, 18)
+        nameL.TextStrokeColor3       = Color3.new(0, 0, 0)
+        nameL.TextStrokeTransparency = 0.25
+
+        local distL = mkLabel(bb, "", 10, Enum.Font.Gotham, T.TextDim,
+            Enum.TextXAlignment.Center)
+        distL.Size     = UDim2.new(1, 0, 0, 14)
+        distL.Position = UDim2.new(0, 0, 0, 18)
+        distL.Name     = "DistLabel"
+
+        -- NEW v7: HP bar
+        local hpBg = Instance.new("Frame")
+        hpBg.Size             = UDim2.new(1, -10, 0, 5)
+        hpBg.Position         = UDim2.new(0, 5, 0, 36)
+        hpBg.BackgroundColor3 = T.Bg
+        hpBg.BackgroundTransparency = 0.3
+        hpBg.BorderSizePixel  = 0
+        hpBg.Name             = "HpBg"
+        hpBg.Parent           = bb
+        uiCorner(hpBg, 3)
+
+        local hpFill = Instance.new("Frame")
+        hpFill.Size             = UDim2.new(1, 0, 1, 0)
+        hpFill.BackgroundColor3 = T.Success
+        hpFill.BorderSizePixel  = 0
+        hpFill.Name             = "HpFill"
+        hpFill.Parent           = hpBg
+        uiCorner(hpFill, 3)
+    end
+
+    ESPCache[model] = {hl = hl, bb = bb}
+end
+
+-- ============================================================
+-- 18. УТИЛИТЫ ГЕЙМПЛЕЯ
+-- ============================================================
+local function getChar()  return LP.Character end
+local function getHRP()
+    local c = getChar(); return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function getHum()
+    local c = getChar(); return c and c:FindFirstChildWhichIsA("Humanoid")
+end
+local function getTool()
+    local c = getChar()
+    return c and c:FindFirstChildWhichIsA("Tool")
+end
+
+-- [BUG#4 FIX] baseSpeed читается из Humanoid при появлении, не хардкод
+local baseSpeed = 16
+local function refreshBaseSpeed()
+    local hum = getHum()
+    if hum and hum.WalkSpeed > 0 and not State.SpeedBoost then
+        baseSpeed = hum.WalkSpeed
     end
 end
 
--- ══════════════════════════════════════════════════════════════════
---  AUTO EAT / DRINK / AMBER
--- ══════════════════════════════════════════════════════════════════
+-- Запускаем после первого появления персонажа
+task.spawn(function()
+    if not LP.Character then
+        LP.CharacterAdded:Wait()
+    end
+    task.wait(1.5)  -- ждём инициализации Humanoid игрой
+    refreshBaseSpeed()
+end)
+Conn(LP.CharacterAdded, function()
+    task.wait(1.5)
+    refreshBaseSpeed()
+end)
 
-local _eatTick, _eatLast, _eatCD = 0, 0, gjitter(1.1, 0.2)
-local function runAutoEat(dt)
-    if not (CFG.AutoEat or CFG.AutoGrowth) then return end
-    local char = getChar(); if not char then return end
-    local h = getStat(char, StatNames.hunger) or 100
-    if h > CFG.HungerThresh then return end
-    _eatTick = _eatTick + dt
-    if _eatTick < _eatCD then return end
-    local now = tick()
-    if now - _eatLast < 1.5 then return end
-    _eatTick = 0; _eatCD = gjitter(1.1, 0.22)
-    local root = getRoot()
-    if root then
-        local best, bd = nil, 100
-        local kw = {"food","meat","berry","grass","carcass","fish","bone"}
-        for _, v in ipairs(Workspace:GetDescendants()) do
-            local n = v.Name:lower()
-            for _, k in ipairs(kw) do
-                if n:find(k, 1, true) then
-                    local pos = v:IsA("BasePart") and v
-                        or (v:IsA("Model") and (v.PrimaryPart or v:FindFirstChildOfClass("BasePart")))
-                    if pos then
-                        local d = (pos.Position - root.Position).Magnitude
-                        if d < bd then best = pos; bd = d end
-                    end
-                    break
+local function getNearestNpc(maxDist)
+    local root = getHRP()
+    if not root then return nil end
+    local best, bestDist = nil, maxDist
+    local char = getChar()
+
+    for _, m in ipairs(Workspace:GetChildren()) do
+        if m:IsA("Model") and m ~= char then
+            local hum = m:FindFirstChildWhichIsA("Humanoid")
+            if hum and hum.Health > 0 and not Players:GetPlayerFromCharacter(m) then
+                local hrp = m:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    local d = (hrp.Position - root.Position).Magnitude
+                    if d < bestDist then best, bestDist = m, d end
                 end
             end
         end
-        if best then root.CFrame = CFrame.new(best.Position + Vector3.new(0, 2, 0), best.Position) end
     end
-    if fireRemote("Eat") then _eatLast = tick() end
+    return best
 end
 
-local _drinkTick, _drinkLast, _drinkCD = 0, 0, gjitter(1.3, 0.2)
-local function runAutoDrink(dt)
-    if not (CFG.AutoDrink or CFG.AutoGrowth) then return end
-    local char = getChar(); if not char then return end
-    local t = getStat(char, StatNames.thirst) or 100
-    if t > CFG.ThirstThresh then return end
-    _drinkTick = _drinkTick + dt
-    if _drinkTick < _drinkCD then return end
-    local now = tick()
-    if now - _drinkLast < 1.5 then return end
-    _drinkTick = 0; _drinkCD = gjitter(1.3, 0.22)
-    local root = getRoot()
-    if root then
-        local best, bd = nil, 250
-        local kw = {"water","river","lake","pond","stream","drink","waterfall"}
-        for _, v in ipairs(Workspace:GetDescendants()) do
-            if v:IsA("BasePart") then
+local function findPrompt(keywords, maxDist)
+    local root = getHRP()
+    if not root then return nil end
+    for _, pp in ipairs(Workspace:GetDescendants()) do
+        if pp:IsA("ProximityPrompt") and pp.Enabled
+        and pp.Parent and pp.Parent.Parent then
+            local text = (pp.ActionText .. " " .. pp.ObjectText):lower()
+            local match = false
+            for _, kw in ipairs(keywords) do
+                if text:find(kw, 1, true) then match = true; break end
+            end
+            if match then
+                local part = pp.Parent
+                if part:IsA("BasePart") then
+                    local d = (part.Position - root.Position).Magnitude
+                    if d <= (maxDist or pp.MaxActivationDistance + 4) then
+                        return pp
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function firePrompt(pp)
+    if not pp or not pp.Parent then return end
+    pcall(function()
+        local pps = game:GetService("ProximityPromptService")
+        if pps and pps.TriggerPrompt then pps:TriggerPrompt(pp) end
+    end)
+end
+
+-- NEW v7: поиск ближайшего янтаря
+local function getNearestAmber()
+    local root = getHRP()
+    if not root then return nil end
+    local best, bestDist = nil, math.huge
+    for _, m in ipairs(Workspace:GetDescendants()) do
+        if m:IsA("BasePart") or m:IsA("Model") then
+            local name = m.Name:lower()
+            if name:find("amber") or name:find("crystal") or name:find("gem") then
+                local pos
+                if m:IsA("BasePart") then
+                    pos = m.Position
+                elseif m:IsA("Model") then
+                    local hrp = m:FindFirstChildWhichIsA("BasePart")
+                    if hrp then pos = hrp.Position end
+                end
+                if pos then
+                    local d = (pos - root.Position).Magnitude
+                    if d < bestDist then best, bestDist = m, d end
+                end
+            end
+        end
+    end
+    return best, bestDist
+end
+
+-- ============================================================
+-- 19. GAMEPLAY ТИКИ
+-- ============================================================
+local function tickInfStamina()
+    if not State.InfStamina then return end
+    local c = getChar()
+    if not c then return end
+    for _, n in ipairs({"Stamina","Energy","Endurance","Sprint","Stamina_Value"}) do
+        local v = c:FindFirstChild(n, true)
+        if v and (v:IsA("NumberValue") or v:IsA("IntValue")) then
+            pcall(function()
+                local cap = v:FindFirstChild("Max")
+                v.Value = cap and cap.Value or 100
+            end)
+        end
+    end
+end
+
+local function tickSpeed()
+    local hum = getHum()
+    if not hum then return end
+    pcall(function()
+        local target = State.SpeedBoost and (baseSpeed * State.SpeedMult) or baseSpeed
+        if math.abs(hum.WalkSpeed - target) > 0.1 then
+            hum.WalkSpeed = target
+        end
+    end)
+end
+
+local function tickAutoSprint()
+    if not State.AutoSprint then return end
+    local c = getChar()
+    if not c then return end
+    pcall(function()
+        for _, v in ipairs({"Sprinting","IsSprinting","Sprint"}) do
+            local val = c:FindFirstChild(v, true)
+            if val and val:IsA("BoolValue") then val.Value = true end
+        end
+    end)
+end
+
+-- BiteReach
+local function tickBiteReach()
+    local tool = getTool()
+    if not tool then return end
+
+    if State.BiteReach then
+        if tool:GetAttribute("FERAL_BiteApplied") then return end
+        tool:SetAttribute("FERAL_BiteApplied", true)
+        for _, part in ipairs(tool:GetDescendants()) do
+            if part:IsA("BasePart") then
+                pcall(function()
+                    if not part:GetAttribute("FERAL_OrigSize") then
+                        part:SetAttribute("FERAL_OrigSize",
+                            {part.Size.X, part.Size.Y, part.Size.Z})
+                    end
+                    local orig = part:GetAttribute("FERAL_OrigSize")
+                    if orig then
+                        part.Size = Vector3.new(orig[1]*2.4, orig[2]*2.4, orig[3]*2.4)
+                    end
+                end)
+            end
+        end
+    else
+        if not tool:GetAttribute("FERAL_BiteApplied") then return end
+        tool:SetAttribute("FERAL_BiteApplied", nil)
+        for _, part in ipairs(tool:GetDescendants()) do
+            if part:IsA("BasePart") then
+                pcall(function()
+                    local orig = part:GetAttribute("FERAL_OrigSize")
+                    if orig then
+                        part.Size = Vector3.new(orig[1], orig[2], orig[3])
+                        part:SetAttribute("FERAL_OrigSize", nil)
+                    end
+                end)
+            end
+        end
+    end
+end
+
+local function tickKillAura()
+    if not State.KillAura then return end
+    local target = getNearestNpc(State.KillAuraRange)
+    if not target then return end
+
+    if State.HitboxExpander then
+        pcall(function()
+            local hrp = target:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                if not hrp:GetAttribute("FERAL_HitboxExpanded") then
+                    hrp:SetAttribute("FERAL_HitboxExpanded", true)
+                    hrp:SetAttribute("FERAL_HitboxOrig",
+                        {hrp.Size.X, hrp.Size.Y, hrp.Size.Z})
+                end
+                hrp.Size = Vector3.new(14, 14, 14)
+            end
+        end)
+    end
+
+    local tool = getTool()
+    if tool then
+        pcall(function() tool:Activate() end)
+        for _, v in ipairs(tool:GetDescendants()) do
+            if v:IsA("RemoteEvent") then
                 local n = v.Name:lower()
-                for _, k in ipairs(kw) do
-                    if n:find(k, 1, true) then
-                        local d = (v.Position - root.Position).Magnitude
-                        if d < bd then best = v; bd = d end
-                        break
-                    end
+                if n:find("bite") or n:find("attack") or n:find("hit") or n:find("damage") then
+                    pcall(function() v:FireServer(target) end)
                 end
             end
         end
-        if best then root.CFrame = CFrame.new(best.Position + Vector3.new(0, 2, 0)) end
     end
-    if fireRemote("Drink") then _drinkLast = tick() end
 end
 
-local _questTick = 0
-local _questCD = gjitter((18 + 35) / 2, 0.2)
-local function runAmberFarm(dt)
-    if not CFG.AmberFarm then return end
-    local char = getChar(); if not char then return end
-    local gr = getStat(char, StatNames.growth) or 0
-    if gr < 2 then return end
-    _questTick = _questTick + dt
-    if _questTick < _questCD then return end
-    _questTick = 0
-    _questCD = gjitter((CFG.QuestIntervalMin + CFG.QuestIntervalMax) / 2, 0.22)
-    fireRemote("Quest", "Complete")
+local function tickAutoEat()
+    if not State.AutoEat then return end
+    local pp = findPrompt({"eat","food","meat","grass","berry","fruit","consume","feed"})
+    if pp then firePrompt(pp) end
 end
 
--- ══════════════════════════════════════════════════════════════════
---  SILENT AIM
--- ══════════════════════════════════════════════════════════════════
-
-local function runSilentAim()
-    if not CFG.SilentAim then return end
-    local t = nearestNPC(CFG.SilentAimRadius)
-    if not t and not CFG.HuntNPCOnly then t = nearestPlayerChar(CFG.SilentAimRadius) end
-    if not t then return end
-    local rp = t:FindFirstChild("HumanoidRootPart") or t.PrimaryPart
-    if rp then camera.CFrame = CFrame.new(camera.CFrame.Position, rp.Position) end
+local function tickAutoDrink()
+    if not State.AutoDrink then return end
+    local pp = findPrompt({"drink","water","thirst","sip"})
+    if pp then firePrompt(pp) end
 end
 
--- ══════════════════════════════════════════════════════════════════
---  FULLBRIGHT
--- ══════════════════════════════════════════════════════════════════
-
-local _origAmbient, _origOutdoor, _origBright
-local _fbTick, _fbApplied = 0, false
-
-local function runFullbright(dt)
-    _fbTick = _fbTick + (dt or 0)
-    if CFG.Fullbright then
-        if not _origAmbient then
-            _origAmbient = Lighting.Ambient
-            _origOutdoor = Lighting.OutdoorAmbient
-            _origBright  = Lighting.Brightness
+local function tickAutoHunt()
+    if not State.AutoHunt then return end
+    local root = getHRP()
+    if not root then return end
+    local target = getNearestNpc(State.KillAuraRange + 12)
+    if not target then return end
+    local hrp = target:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        local hum = getHum()
+        if hum then
+            pcall(function()
+                hum:MoveTo(hrp.Position + Vector3.new(
+                    math.random(-2, 2), 0, math.random(-2, 2)))
+            end)
         end
-        if not _fbApplied or _fbTick >= 5 then
-            _fbTick = 0; _fbApplied = true
+    end
+    tickKillAura()
+end
+
+-- NEW v7: авто-лечение
+local function tickAutoHeal()
+    if not State.AutoHeal then return end
+    local hum = getHum()
+    if not hum then return end
+    local hp = hum.Health
+    local maxHp = hum.MaxHealth
+    if maxHp <= 0 then return end
+    if (hp / maxHp * 100) < State.AutoHealThresh then
+        -- Поиск промпта лечения/регена
+        local pp = findPrompt({"heal","health","regen","medicine","herb","cure"})
+        if pp then
+            firePrompt(pp)
+        else
+            -- Fallback: прямое восстановление HP если доступно
+            pcall(function()
+                local c = getChar()
+                if not c then return end
+                for _, n in ipairs({"Health","HP","Heal","HealValue"}) do
+                    local v = c:FindFirstChild(n, true)
+                    if v and (v:IsA("NumberValue") or v:IsA("IntValue")) then
+                        local cap = v:FindFirstChild("Max")
+                        v.Value = cap and cap.Value or maxHp
+                    end
+                end
+            end)
+        end
+    end
+end
+
+local function tickAutoAmber()
+    if not State.AutoAmber then return end
+    local pp = findPrompt({"amber","collect","pick","gather","gem"})
+    if pp then firePrompt(pp) end
+end
+
+-- NEW v7: телепорт к янтарю
+local function tickTeleportAmber()
+    if not State.TeleportAmber then return end
+    local root = getHRP()
+    if not root then return end
+    local target, dist = getNearestAmber()
+    if not target then return end
+    if dist and dist > 5 then
+        local pos
+        if target:IsA("BasePart") then
+            pos = target.Position
+        else
+            local bp = target:FindFirstChildWhichIsA("BasePart")
+            if bp then pos = bp.Position end
+        end
+        if pos then
+            pcall(function()
+                root.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
+            end)
+        end
+    end
+end
+
+local function tickAutoQuest()
+    if not State.AutoQuest then return end
+    local pp = findPrompt({"quest","task","daily","mission"})
+    if pp then firePrompt(pp) end
+end
+
+local function tickAutoClaim()
+    if not State.AutoClaim then return end
+    local pp = findPrompt({"claim","reward","complete","finish"})
+    if pp then firePrompt(pp) end
+end
+
+local function tickAutoRevive()
+    if not State.AutoRevive then return end
+    local hum = getHum()
+    if hum and hum.Health <= 0 then
+        local pp = findPrompt({"revive","respawn","continue","retry"})
+        if pp then firePrompt(pp)
+        else
+            pcall(function()
+                for _, g in ipairs(PlayerGui:GetDescendants()) do
+                    if g:IsA("TextButton") then
+                        local t = g.Text:lower()
+                        if t:find("revive") or t:find("respawn") or t:find("continue") then
+                            g:Activate()
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end
+
+-- ============================================================
+-- 20. ВИЗУАЛ ОКРУЖЕНИЯ
+-- ============================================================
+local origFogEnd, origFogStart, origAmbient, origOutdoor, origBright, origTime
+pcall(function()
+    origFogEnd   = Lighting.FogEnd
+    origFogStart = Lighting.FogStart
+    origAmbient  = Lighting.Ambient
+    origOutdoor  = Lighting.OutdoorAmbient
+    origBright   = Lighting.Brightness
+    origTime     = Lighting.ClockTime
+end)
+
+local function tickVisual()
+    pcall(function()
+        if State.AlwaysDay  then Lighting.ClockTime      = 12  end
+        if State.NoFog      then
+            Lighting.FogEnd   = 1e9
+            Lighting.FogStart = 1e9
+        end
+        if State.Fullbright then
             Lighting.Ambient        = Color3.new(1, 1, 1)
             Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
             Lighting.Brightness     = 2
         end
-    else
-        if _origAmbient then
-            Lighting.Ambient        = _origAmbient
-            Lighting.OutdoorAmbient = _origOutdoor
-            Lighting.Brightness     = _origBright
-            _origAmbient = nil; _fbApplied = false
+    end)
+end
+
+-- NEW v7: Noclip tick
+local function tickNoclip()
+    if not State.Noclip then return end
+    local c = getChar()
+    if not c then return end
+    for _, part in ipairs(c:GetDescendants()) do
+        if part:IsA("BasePart") and part.CanCollide then
+            part.CanCollide = false
         end
     end
 end
 
--- ══════════════════════════════════════════════════════════════════
---  ESP v5 — health bar + gradient stripe + smooth fade
--- ══════════════════════════════════════════════════════════════════
+-- ============================================================
+-- 21. STAFF DETECT
+-- ============================================================
 
-local _esp, _espTick = {}, 0
-
-local function dangerColor(dist)
-    if dist < 20 then return CFG.AccentRed end
-    if dist < 60 then return CFG.AccentAmber end
-    return CFG.Accent
+-- [BUG#2+3 FIX] select(2, pcall(...)) возвращает реальное значение, не bool
+local creatorId = 0
+do
+    local ok, val = pcall(function() return game.CreatorId end)
+    if ok then creatorId = val end
 end
 
-local function makeESP(parent, nameText, infoText, dotColor, hpPct)
-    local ex = parent:FindFirstChild("FERAL_ESP5")
-    if ex then ex:Destroy() end
-
-    local bb = Instance.new("BillboardGui")
-    bb.Name = "FERAL_ESP5"
-    bb.AlwaysOnTop = true
-    bb.Size = UDim2.new(0, 160, 0, 60)
-    bb.StudsOffset = Vector3.new(0, 4.5, 0)
-    bb.LightInfluence = 0
-    bb.Parent = parent
-
-    -- Background with glass-tint
-    local bg = Instance.new("Frame", bb)
-    bg.Size = UDim2.new(1, 0, 1, 0)
-    bg.BackgroundColor3 = Color3.fromRGB(8, 8, 18)
-    bg.BackgroundTransparency = 0.12
-    bg.BorderSizePixel = 0
-    Instance.new("UICorner", bg).CornerRadius = UDim.new(0, 10)
-    local bgStroke = Instance.new("UIStroke", bg)
-    bgStroke.Color = dotColor; bgStroke.Thickness = 1
-    bgStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    bgStroke.Transparency = 0.4
-
-    -- Left accent stripe
-    local stripe = Instance.new("Frame", bg)
-    stripe.Name = "Stripe"
-    stripe.Size = UDim2.new(0, 3, 1, -6)
-    stripe.Position = UDim2.new(0, 2, 0, 3)
-    stripe.BackgroundColor3 = dotColor
-    stripe.BorderSizePixel = 0
-    Instance.new("UICorner", stripe).CornerRadius = UDim.new(1, 0)
-
-    -- Name label
-    local nl = Instance.new("TextLabel", bg)
-    nl.Name = "NL"
-    nl.Size = UDim2.new(1, -14, 0, 22)
-    nl.Position = UDim2.new(0, 10, 0, 2)
-    nl.BackgroundTransparency = 1
-    nl.TextColor3 = CFG.Text
-    nl.Font = Enum.Font.GothamBold
-    nl.TextSize = 11
-    nl.TextXAlignment = Enum.TextXAlignment.Left
-    nl.TextTruncate = Enum.TextTruncate.AtEnd
-    nl.Text = nameText
-
-    -- Info label
-    local il = Instance.new("TextLabel", bg)
-    il.Name = "IL"
-    il.Size = UDim2.new(1, -14, 0, 16)
-    il.Position = UDim2.new(0, 10, 0, 23)
-    il.BackgroundTransparency = 1
-    il.TextColor3 = dotColor
-    il.Font = Enum.Font.Gotham
-    il.TextSize = 9
-    il.TextXAlignment = Enum.TextXAlignment.Left
-    il.Text = infoText
-
-    -- HP bar track
-    local hpTrack = Instance.new("Frame", bg)
-    hpTrack.Name = "HPT"
-    hpTrack.Size = UDim2.new(1, -14, 0, 4)
-    hpTrack.Position = UDim2.new(0, 10, 1, -8)
-    hpTrack.BackgroundColor3 = Color3.fromRGB(25, 25, 40)
-    hpTrack.BorderSizePixel = 0
-    Instance.new("UICorner", hpTrack).CornerRadius = UDim.new(1, 0)
-
-    local hpFill = Instance.new("Frame", hpTrack)
-    hpFill.Name = "HPF"
-    hpFill.Size = UDim2.new(math.clamp(hpPct or 1, 0, 1), 0, 1, 0)
-    hpFill.BackgroundColor3 = hpPct and lerpColor(CFG.AccentRed, CFG.AccentGreen, hpPct) or CFG.AccentGreen
-    hpFill.BorderSizePixel = 0
-    Instance.new("UICorner", hpFill).CornerRadius = UDim.new(1, 0)
-
-    return bb, nl, il, bg, stripe, hpFill
+local creatorType = Enum.CreatorType.User
+do
+    local ok, val = pcall(function() return game.CreatorType end)
+    if ok then creatorType = val end
 end
 
-local function updateESP(dt)
-    _espTick = _espTick + dt
-    if _espTick < 0.5 then return end
-    _espTick = 0
-    if not CFG.ESPEnabled then
-        for _, e in pairs(_esp) do pcall(function() e.bb:Destroy() end) end
-        _esp = {}; return
+local ROBLOX_STAFF_IDS = {
+    [1]        = "Roblox (системный)",
+    [156]      = "Roblox Admin",
+    [19268513] = "Roblox",
+}
+
+local STAFF_NAME_PATTERNS = {
+    "mod", "admin", "staff", "elasmonian", "dev", "owner", "game_", "roblox",
+}
+
+local function checkStaffPatterns(name)
+    local lower = name:lower()
+    for _, pat in ipairs(STAFF_NAME_PATTERNS) do
+        if lower:find(pat, 1, true) then return pat end
     end
-    for key, e in pairs(_esp) do
-        local alive = pcall(function()
-            if not e.bb or not e.bb.Parent then error() end
-        end)
-        if not alive then
-            pcall(function() e.bb:Destroy() end); _esp[key] = nil
-        end
+    return nil
+end
+
+local function evaluatePlayer(player)
+    if not State.StaffDetect then return end
+    if player == LP then return end
+
+    if creatorType == Enum.CreatorType.User and player.UserId == creatorId then
+        addStaffEntry(player, "Создатель игры")
+        return
     end
-    local root = getRoot()
-    if CFG.ESPNPCs then
-        for _, v in ipairs(_npcCache) do
-            local rp = v:FindFirstChild("HumanoidRootPart") or v:FindFirstChild("RootPart")
-            if rp then
-                local d = root and (rp.Position - root.Position).Magnitude or 0
-                local hum = v:FindFirstChildOfClass("Humanoid")
-                local hp  = hum and math.floor(hum.Health) or 0
-                local mhp = hum and math.floor(hum.MaxHealth) or 100
-                local hpPct = mhp > 0 and (hp / mhp) or 1
-                local col = dangerColor(d)
-                if d < CFG.ESPDistance then
-                    local fade = math.clamp(d / CFG.ESPDistance, 0, 1)
-                    local bgTr = 0.12 + fade * 0.6
-                    if not _esp[v] then
-                        local bb, nl, il, bg, stripe, hpFill = makeESP(rp, v.Name,
-                            ("HP %d/%d  ·  %.0f st"):format(hp, mhp, d), col, hpPct)
-                        _esp[v] = {bb=bb, nl=nl, il=il, bg=bg, stripe=stripe, hpFill=hpFill}
-                    else
-                        pcall(function()
-                            local e2 = _esp[v]
-                            e2.nl.Text  = v.Name
-                            e2.il.Text  = ("HP %d/%d  ·  %.0f st"):format(hp, mhp, d)
-                            e2.il.TextColor3 = col
-                            e2.stripe.BackgroundColor3 = col
-                            e2.bg.BackgroundTransparency = bgTr
-                            -- smooth HP fill
-                            tw(e2.hpFill, EaseOut, {
-                                Size = UDim2.new(math.clamp(hpPct, 0, 1), 0, 1, 0),
-                                BackgroundColor3 = lerpColor(CFG.AccentRed, CFG.AccentGreen, hpPct),
-                            })
-                        end)
-                    end
-                elseif _esp[v] then
-                    pcall(function() _esp[v].bb:Destroy() end); _esp[v] = nil
-                end
+
+    if ROBLOX_STAFF_IDS[player.UserId] then
+        addStaffEntry(player, "Roblox Staff · " .. ROBLOX_STAFF_IDS[player.UserId])
+        return
+    end
+
+    local pat = checkStaffPatterns(player.Name)
+    if pat then
+        addStaffEntry(player, "Имя: «" .. pat .. "»")
+        return
+    end
+
+    if creatorType == Enum.CreatorType.Group then
+        pcall(function()
+            local groupId = creatorId
+            local rank    = player:GetRankInGroup(groupId)
+            if rank >= 200 then
+                addStaffEntry(player, "Топ-ранг группы: " .. rank)
             end
-        end
+        end)
     end
-    if CFG.ESPPlayers then
-        for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= lp and p.Character then
-                local rp = p.Character:FindFirstChild("HumanoidRootPart")
-                if rp then
-                    local d   = root and (rp.Position - root.Position).Magnitude or 0
-                    local hum = p.Character:FindFirstChildOfClass("Humanoid")
-                    local hp  = hum and math.floor(hum.Health) or 0
-                    local mhp = hum and math.floor(hum.MaxHealth) or 100
-                    local hpPct = mhp > 0 and (hp / mhp) or 1
-                    local gr  = getStat(p.Character, StatNames.growth) or 0
-                    local col = CFG.AccentPurple
-                    if d < CFG.ESPDistance then
-                        local fade = math.clamp(d / CFG.ESPDistance, 0, 1)
-                        local bgTr = 0.12 + fade * 0.6
-                        if not _esp[p] then
-                            local bb, nl, il, bg, stripe, hpFill = makeESP(rp, p.Name,
-                                ("HP %d  Grow %.0f%%  %.0f st"):format(hp, gr, d), col, hpPct)
-                            _esp[p] = {bb=bb, nl=nl, il=il, bg=bg, stripe=stripe, hpFill=hpFill}
-                        else
-                            pcall(function()
-                                local e2 = _esp[p]
-                                e2.nl.Text = p.Name
-                                e2.il.Text = ("HP %d  Grow %.0f%%  %.0f st"):format(hp, gr, d)
-                                e2.bg.BackgroundTransparency = bgTr
-                                tw(e2.hpFill, EaseOut, {
-                                    Size = UDim2.new(math.clamp(hpPct, 0, 1), 0, 1, 0),
-                                    BackgroundColor3 = lerpColor(CFG.AccentRed, CFG.AccentGreen, hpPct),
-                                })
-                            end)
+end
+
+for _, pl in ipairs(Players:GetPlayers()) do
+    task.defer(evaluatePlayer, pl)
+end
+Conn(Players.PlayerAdded, function(pl)
+    task.wait(1)
+    evaluatePlayer(pl)
+end)
+Conn(Players.PlayerRemoving, function(pl)
+    detectedStaff[pl.UserId] = nil
+end)
+
+-- ============================================================
+-- 22. ESP ТИК
+-- ============================================================
+local espClock = 0
+local function tickESP(dt)
+    espClock = espClock + dt
+    if espClock < 0.3 then return end
+    espClock = 0
+
+    local root = getHRP()
+
+    -- Убираем устаревшие (snapshot)
+    local toRemove = {}
+    for model in pairs(ESPCache) do
+        if not model or not model.Parent then
+            table.insert(toRemove, model)
+        elseif root then
+            local d = ESPCache[model]
+            if d and d.bb and d.bb.Parent then
+                local hrp = model:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    local dist = math.floor((hrp.Position - root.Position).Magnitude)
+                    -- Дистанция
+                    if State.ShowDist then
+                        local distL = d.bb:FindFirstChild("DistLabel")
+                        if distL then distL.Text = dist .. "u" end
+                    end
+                    -- NEW v7: HP bar
+                    if State.ShowHealth then
+                        local hum = model:FindFirstChildWhichIsA("Humanoid")
+                        if hum then
+                            local hpBg = d.bb:FindFirstChild("HpBg")
+                            if hpBg then
+                                local hpFill = hpBg:FindFirstChild("HpFill")
+                                if hpFill then
+                                    local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+                                    hpFill.Size = UDim2.new(pct, 0, 1, 0)
+                                    hpFill.BackgroundColor3 = pct > 0.6 and T.Success
+                                        or pct > 0.3 and T.Warning or T.Danger
+                                end
+                            end
                         end
-                    elseif _esp[p] then
-                        pcall(function() _esp[p].bb:Destroy() end); _esp[p] = nil
                     end
+                end
+            end
+        end
+    end
+    for _, m in ipairs(toRemove) do removeESP(m) end
+
+    -- Игроки
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= LP and pl.Character then
+            if State.PlayerESP then
+                applyESP(pl.Character, T.ESPPlayer)
+            else
+                removeESP(pl.Character)
+            end
+        end
+    end
+
+    -- NPC / Туши / Янтарь
+    for _, m in ipairs(Workspace:GetChildren()) do
+        if m:IsA("Model") and m ~= getChar() and not Players:GetPlayerFromCharacter(m) then
+            local hum  = m:FindFirstChildWhichIsA("Humanoid")
+            local name = m.Name:lower()
+
+            if State.NpcESP and hum and hum.Health > 0 then
+                applyESP(m, T.ESPNpc)
+            elseif State.CarcassESP and (name:find("carcass") or name:find("body") or name:find("corpse")) then
+                applyESP(m, T.ESPCarcass)
+            elseif State.AmberESP and (name:find("amber") or name:find("crystal") or name:find("gem")) then
+                applyESP(m, T.ESPAmber)
+            else
+                if ESPCache[m] then
+                    local keep = false
+                    if State.NpcESP   and hum and hum.Health > 0 then keep = true end
+                    if State.CarcassESP and (name:find("carcass") or name:find("body")) then keep = true end
+                    if State.AmberESP and (name:find("amber") or name:find("crystal")) then keep = true end
+                    if not keep then removeESP(m) end
                 end
             end
         end
     end
 end
 
--- ══════════════════════════════════════════════════════════════════
---  MASTER HEARTBEAT
--- ══════════════════════════════════════════════════════════════════
-
-track(RunService.Heartbeat:Connect(function(dt)
-    tickWorldCache(dt)
-    runAutoHunt(dt)
-    runAutoEat(dt)
-    runAutoDrink(dt)
-    runAmberFarm(dt)
-    runSilentAim()
-    updateESP(dt)
-    runFullbright(dt)
-end))
-
--- ══════════════════════════════════════════════════════════════════
---  UI v5.0
--- ══════════════════════════════════════════════════════════════════
-
-local old = HOST:FindFirstChild("FERAL_HUB")
-if old then old:Destroy() end
-
-local SG = Instance.new("ScreenGui")
-SG.Name              = "FERAL_HUB"
-SG.ResetOnSpawn      = false
-SG.ZIndexBehavior    = Enum.ZIndexBehavior.Sibling
-SG.IgnoreGuiInset    = true
-SG.DisplayOrder      = 999
-SG.Parent            = HOST
-
--- ══════════════════════════════════════════════════════════════════
---  TOAST v5 — slide down from top + glow strip
--- ══════════════════════════════════════════════════════════════════
-
-local ToastStack = Instance.new("Frame", SG)
-ToastStack.AnchorPoint      = Vector2.new(0.5, 0)
-ToastStack.Position         = UDim2.new(0.5, 0, 0, DEVICE.SafeTop + 8)
-ToastStack.Size             = UDim2.new(0, DEVICE.PanelW, 0, 0)
-ToastStack.AutomaticSize    = Enum.AutomaticSize.Y
-ToastStack.BackgroundTransparency = 1
-ToastStack.BorderSizePixel  = 0
-ToastStack.ZIndex            = 20
-local ToastLayout = Instance.new("UIListLayout", ToastStack)
-ToastLayout.Padding      = UDim.new(0, 6)
-ToastLayout.SortOrder    = Enum.SortOrder.LayoutOrder
-
-local _tc = 0
-local function toast(msg, color, icon)
-    color = color or CFG.Accent
-    icon  = icon  or "●"
-    _tc   = _tc + 1
-    local t = Instance.new("Frame", ToastStack)
-    t.LayoutOrder         = _tc
-    t.Size                = UDim2.new(1, 0, 0, 44)
-    t.BackgroundColor3    = CFG.Surface2
-    t.BackgroundTransparency = 1
-    t.BorderSizePixel     = 0
-    t.ZIndex              = 21
-    t.Position            = UDim2.new(0, 0, 0, -20)   -- starts above
-    Instance.new("UICorner", t).CornerRadius = UDim.new(0, 12)
-
-    -- Subtle border
-    local ts = Instance.new("UIStroke", t)
-    ts.Color             = color
-    ts.Thickness         = 1
-    ts.ApplyStrokeMode   = Enum.ApplyStrokeMode.Border
-    ts.Transparency      = 0.55
-
-    -- Left glow strip
-    local strip = Instance.new("Frame", t)
-    strip.Size             = UDim2.new(0, 3, 0.65, 0)
-    strip.Position         = UDim2.new(0, 0, 0.175, 0)
-    strip.BackgroundColor3 = color
-    strip.BorderSizePixel  = 0
-    Instance.new("UICorner", strip).CornerRadius = UDim.new(1, 0)
-
-    -- Icon dot
-    local dot = Instance.new("TextLabel", t)
-    dot.Size               = UDim2.new(0, 28, 1, 0)
-    dot.Position           = UDim2.new(0, 8, 0, 0)
-    dot.BackgroundTransparency = 1
-    dot.TextColor3         = color
-    dot.Font               = Enum.Font.GothamBold
-    dot.TextSize           = 15
-    dot.Text               = icon
-    dot.ZIndex             = 22
-
-    -- Message
-    local lbl = Instance.new("TextLabel", t)
-    lbl.Size               = UDim2.new(1, -48, 1, 0)
-    lbl.Position           = UDim2.new(0, 40, 0, 0)
-    lbl.BackgroundTransparency = 1
-    lbl.TextColor3         = CFG.Text
-    lbl.Font               = Enum.Font.GothamMedium
-    lbl.TextSize           = DEVICE.FontBody
-    lbl.TextXAlignment     = Enum.TextXAlignment.Left
-    lbl.Text               = msg
-    lbl.ZIndex             = 22
-
-    -- Slide in + fade in
-    tw(t, SpringF, { BackgroundTransparency = 0.08, Position = UDim2.new(0, 0, 0, 0) })
-
-    -- Fade out + destroy
-    task.delay(2.8, function()
-        tw(t, EaseOut, { BackgroundTransparency = 1 })
-        pcall(function() ts.Transparency = 1 end)
-        task.delay(0.28, function() pcall(function() t:Destroy() end) end)
-    end)
+-- ============================================================
+-- 23. FPS СЧЁТЧИК
+-- ============================================================
+local fpsBuf = {}
+local fpsIdx = 0
+local function tickFPS(dt)
+    fpsIdx = (fpsIdx % 30) + 1
+    fpsBuf[fpsIdx] = 1 / dt
+    local sum, cnt = 0, 0
+    for _, v in ipairs(fpsBuf) do sum = sum + v; cnt = cnt + 1 end
+    if cnt == 0 then return end
+    local fps = math.floor(sum / cnt)
+    FpsLbl.Text       = fps .. " FPS"
+    FpsLbl.TextColor3 = fps >= 55 and T.Success or (fps >= 30 and T.Warning or T.Danger)
 end
 
--- ══════════════════════════════════════════════════════════════════
---  GROWTH HUD v5 — multi-stat bars, animated
--- ══════════════════════════════════════════════════════════════════
+-- ============================================================
+-- 24. ГЛАВНЫЙ ЦИКЛ
+-- ============================================================
+local slowClock = 0
+local SLOW_INTERVAL = 0.55
 
-local GrowthHUD = Instance.new("Frame", SG)
-GrowthHUD.AnchorPoint      = Vector2.new(0.5, 0)
-GrowthHUD.Position         = UDim2.new(0.5, 0, 0, DEVICE.SafeTop + 58)
-GrowthHUD.Size             = UDim2.new(0, 234, 0, 72)
-GrowthHUD.BackgroundColor3 = CFG.Background
-GrowthHUD.BackgroundTransparency = 0.14
-GrowthHUD.BorderSizePixel  = 0
-GrowthHUD.ZIndex           = 10
-Instance.new("UICorner", GrowthHUD).CornerRadius = UDim.new(0, 14)
-local GHS = Instance.new("UIStroke", GrowthHUD)
-GHS.Color          = CFG.AccentGreen
-GHS.Thickness      = 1
-GHS.Transparency   = 0.4
-GHS.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+task.spawn(function()
+    while ScreenGui.Parent do
+        local dt = RunService.Heartbeat:Wait()
 
--- Title row
-local GLbl = Instance.new("TextLabel", GrowthHUD)
-GLbl.Size              = UDim2.new(0.65, 0, 0, 22)
-GLbl.Position          = UDim2.new(0, 10, 0, 4)
-GLbl.BackgroundTransparency = 1
-GLbl.TextColor3        = CFG.AccentGreen
-GLbl.Font              = Enum.Font.GothamBold
-GLbl.TextSize          = 13
-GLbl.TextXAlignment    = Enum.TextXAlignment.Left
-GLbl.Text              = "🌱 Growth: —"
-GLbl.ZIndex            = 11
+        -- Быстрые (каждый кадр)
+        tickInfStamina()
+        tickSpeed()
+        tickAutoSprint()
+        tickKillAura()
+        tickVisual()
+        tickNoclip()      -- NEW v7
+        tickFPS(dt)
+        tickESP(dt)
 
-local GStage = Instance.new("TextLabel", GrowthHUD)
-GStage.Size            = UDim2.new(0.32, 0, 0, 22)
-GStage.Position        = UDim2.new(0.66, 0, 0, 4)
-GStage.BackgroundTransparency = 1
-GStage.TextColor3      = CFG.SubText
-GStage.Font            = Enum.Font.GothamBold
-GStage.TextSize        = 10
-GStage.TextXAlignment  = Enum.TextXAlignment.Right
-GStage.Text            = "Baby"
-GStage.ZIndex          = 11
-
--- Growth bar
-local GBar = Instance.new("Frame", GrowthHUD)
-GBar.Size              = UDim2.new(1, -20, 0, 4)
-GBar.Position          = UDim2.new(0, 10, 0, 28)
-GBar.BackgroundColor3  = CFG.Muted
-GBar.BorderSizePixel   = 0
-GBar.ZIndex            = 11
-Instance.new("UICorner", GBar).CornerRadius = UDim.new(1, 0)
-local GBarFill = Instance.new("Frame", GBar)
-GBarFill.Size          = UDim2.new(0, 0, 1, 0)
-GBarFill.BackgroundColor3 = CFG.AccentGreen
-GBarFill.BorderSizePixel = 0
-GBarFill.ZIndex        = 12
-Instance.new("UICorner", GBarFill).CornerRadius = UDim.new(1, 0)
-
--- HP bar
-local HPLabel = Instance.new("TextLabel", GrowthHUD)
-HPLabel.Size           = UDim2.new(0.14, 0, 0, 14)
-HPLabel.Position       = UDim2.new(0, 10, 0, 38)
-HPLabel.BackgroundTransparency = 1
-HPLabel.TextColor3     = CFG.AccentRed
-HPLabel.Font           = Enum.Font.GothamBold
-HPLabel.TextSize       = 9
-HPLabel.TextXAlignment = Enum.TextXAlignment.Left
-HPLabel.Text           = "HP"
-HPLabel.ZIndex         = 11
-
-local HPBar = Instance.new("Frame", GrowthHUD)
-HPBar.Size             = UDim2.new(0.26, 0, 0, 3)
-HPBar.Position         = UDim2.new(0.14, 0, 0, 42)
-HPBar.BackgroundColor3 = CFG.Muted
-HPBar.BorderSizePixel  = 0; HPBar.ZIndex = 11
-Instance.new("UICorner", HPBar).CornerRadius = UDim.new(1, 0)
-local HPFill = Instance.new("Frame", HPBar)
-HPFill.Size = UDim2.new(1, 0, 1, 0); HPFill.BackgroundColor3 = CFG.AccentRed
-HPFill.BorderSizePixel = 0; HPFill.ZIndex = 12
-Instance.new("UICorner", HPFill).CornerRadius = UDim.new(1, 0)
-
--- Hunger bar
-local HunLabel = Instance.new("TextLabel", GrowthHUD)
-HunLabel.Size          = UDim2.new(0.14, 0, 0, 14)
-HunLabel.Position      = UDim2.new(0.42, 0, 0, 38)
-HunLabel.BackgroundTransparency = 1
-HunLabel.TextColor3    = CFG.AccentAmber
-HunLabel.Font          = Enum.Font.GothamBold; HunLabel.TextSize = 9
-HunLabel.TextXAlignment = Enum.TextXAlignment.Left
-HunLabel.Text          = "🍖"
-HunLabel.ZIndex        = 11
-
-local HunBar = Instance.new("Frame", GrowthHUD)
-HunBar.Size            = UDim2.new(0.14, 0, 0, 3)
-HunBar.Position        = UDim2.new(0.56, 0, 0, 42)
-HunBar.BackgroundColor3 = CFG.Muted; HunBar.BorderSizePixel = 0; HunBar.ZIndex = 11
-Instance.new("UICorner", HunBar).CornerRadius = UDim.new(1, 0)
-local HunFill = Instance.new("Frame", HunBar)
-HunFill.Size = UDim2.new(1, 0, 1, 0); HunFill.BackgroundColor3 = CFG.AccentAmber
-HunFill.BorderSizePixel = 0; HunFill.ZIndex = 12
-Instance.new("UICorner", HunFill).CornerRadius = UDim.new(1, 0)
-
--- Thirst bar
-local ThrLabel = Instance.new("TextLabel", GrowthHUD)
-ThrLabel.Size          = UDim2.new(0.1, 0, 0, 14)
-ThrLabel.Position      = UDim2.new(0.72, 0, 0, 38)
-ThrLabel.BackgroundTransparency = 1
-ThrLabel.TextColor3    = CFG.Accent
-ThrLabel.Font          = Enum.Font.GothamBold; ThrLabel.TextSize = 9
-ThrLabel.TextXAlignment = Enum.TextXAlignment.Left
-ThrLabel.Text          = "💧"
-ThrLabel.ZIndex        = 11
-
-local ThrBar = Instance.new("Frame", GrowthHUD)
-ThrBar.Size            = UDim2.new(0.14, 0, 0, 3)
-ThrBar.Position        = UDim2.new(0.84, 0, 0, 42)
-ThrBar.BackgroundColor3 = CFG.Muted; ThrBar.BorderSizePixel = 0; ThrBar.ZIndex = 11
-Instance.new("UICorner", ThrBar).CornerRadius = UDim.new(1, 0)
-local ThrFill = Instance.new("Frame", ThrBar)
-ThrFill.Size = UDim2.new(1, 0, 1, 0); ThrFill.BackgroundColor3 = CFG.Accent
-ThrFill.BorderSizePixel = 0; ThrFill.ZIndex = 12
-Instance.new("UICorner", ThrFill).CornerRadius = UDim.new(1, 0)
-
--- Amber + budget row
-local GAmbRow = Instance.new("TextLabel", GrowthHUD)
-GAmbRow.Size           = UDim2.new(1, -20, 0, 16)
-GAmbRow.Position       = UDim2.new(0, 10, 1, -18)
-GAmbRow.BackgroundTransparency = 1
-GAmbRow.TextColor3     = CFG.SubText
-GAmbRow.Font           = Enum.Font.Gotham; GAmbRow.TextSize = 9
-GAmbRow.TextXAlignment = Enum.TextXAlignment.Left
-GAmbRow.Text           = "Amber: —  ·  Budget: 0/180"
-GAmbRow.ZIndex         = 11
-
-local _hudTick = 0
-track(RunService.Heartbeat:Connect(function(dt)
-    GrowthHUD.Visible = CFG.GrowthHUD
-    if not CFG.GrowthHUD then return end
-    _hudTick = _hudTick + dt
-    if _hudTick < 0.5 then return end
-    _hudTick = 0
-    local char = getChar(); if not char then return end
-    local gr  = getStat(char, StatNames.growth)  or 0
-    local hp  = getStat(char, StatNames.health)   or 0
-    local mhp = 100
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if hum then mhp = math.max(1, hum.MaxHealth) end
-    local hun = getStat(char, StatNames.hunger)  or 100
-    local thr = getStat(char, StatNames.thirst)  or 100
-    local amb = getStat(char, StatNames.amber)   or 0
-    local stage = gr >= 67 and "Adult" or gr >= 34 and "Teen" or "Baby"
-    GLbl.Text   = ("🌱 %.0f%%"):format(gr)
-    GStage.Text = stage
-    tw(GBarFill, EaseOut, { Size = UDim2.new(math.clamp(gr/100, 0, 1), 0, 1, 0) })
-    tw(HPFill,   EaseOut, { Size = UDim2.new(math.clamp(hp/mhp, 0, 1), 0, 1, 0) })
-    tw(HunFill,  EaseOut, { Size = UDim2.new(math.clamp(hun/100, 0, 1), 0, 1, 0) })
-    tw(ThrFill,  EaseOut, { Size = UDim2.new(math.clamp(thr/100, 0, 1), 0, 1, 0) })
-    GAmbRow.Text = ("Amber: %d  ·  Budget: %d/%d"):format(amb, #_fireLog, CFG.HourlyBudget)
-end))
-
--- ══════════════════════════════════════════════════════════════════
---  MAIN PANEL v5
--- ══════════════════════════════════════════════════════════════════
-
-local PW, PH   = DEVICE.PanelW, DEVICE.PanelH
-local TAB_H    = DEVICE.TabH
-local HEADER_H = DEVICE.HeaderH
-
-local Main = Instance.new("Frame", SG)
-Main.Name               = "Main"
-Main.AnchorPoint        = Vector2.new(0.5, 1)
-Main.Position           = UDim2.new(0.5, 0, 1, -DEVICE.SafeBottom)
-Main.Size               = UDim2.new(0, PW, 0, PH)
-Main.BackgroundColor3   = CFG.Background
-Main.BorderSizePixel    = 0
-Main.ClipsDescendants   = true
-Main.Active             = true
-Main.ZIndex             = 5
-Instance.new("UICorner", Main).CornerRadius = UDim.new(0, DEVICE.Corner)
-local MainStroke = Instance.new("UIStroke", Main)
-MainStroke.Color          = CFG.Border
-MainStroke.Thickness      = 1
-MainStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-
--- ── HEADER ───────────────────────────────────────────────────────
-
-local Header = Instance.new("Frame", Main)
-Header.Size            = UDim2.new(1, 0, 0, HEADER_H)
-Header.BackgroundColor3 = CFG.Surface
-Header.BorderSizePixel = 0
-Header.ZIndex          = 6
--- top corners only via patch
-Instance.new("UICorner", Header).CornerRadius = UDim.new(0, DEVICE.Corner)
-local HdrPatch = Instance.new("Frame", Header)
-HdrPatch.Position      = UDim2.new(0, 0, 0.5, 0)
-HdrPatch.Size          = UDim2.new(1, 0, 0.5, 0)
-HdrPatch.BackgroundColor3 = CFG.Surface
-HdrPatch.BorderSizePixel = 0
-
--- Status dot (animated)
-local StatusDot = Instance.new("Frame", Header)
-StatusDot.Size          = UDim2.new(0, 8, 0, 8)
-StatusDot.AnchorPoint   = Vector2.new(0, 0.5)
-StatusDot.Position      = UDim2.new(0, 14, 0.5, 0)
-StatusDot.BackgroundColor3 = CFG.AccentGreen
-StatusDot.BorderSizePixel  = 0
-StatusDot.ZIndex        = 7
-Instance.new("UICorner", StatusDot).CornerRadius = UDim.new(1, 0)
-
--- Pulse the status dot
-local _dotPing = 0
-track(RunService.Heartbeat:Connect(function(dt)
-    _dotPing = _dotPing + dt
-    if _dotPing > 1.8 then
-        _dotPing = 0
-        local activeAny = CFG.AutoHunt or CFG.AutoEat or CFG.AutoDrink or CFG.AmberFarm or CFG.SilentAim
-        local col = activeAny and CFG.AccentGreen or CFG.SubText
-        tw(StatusDot, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-            BackgroundColor3 = col,
-            Size = UDim2.new(0, 10, 0, 10)
-        })
-        task.delay(0.15, function()
-            tw(StatusDot, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                Size = UDim2.new(0, 8, 0, 8)
-            })
-        end)
+        -- Медленные
+        slowClock = slowClock + dt
+        if slowClock >= SLOW_INTERVAL then
+            slowClock = 0
+            tickBiteReach()
+            tickAutoEat()
+            tickAutoDrink()
+            tickAutoHunt()
+            tickAutoHeal()     -- NEW v7
+            tickAutoAmber()
+            tickTeleportAmber() -- NEW v7
+            tickAutoQuest()
+            tickAutoClaim()
+            tickAutoRevive()
+        end
     end
-end))
-
--- Title
-local TitleLbl = Instance.new("TextLabel", Header)
-TitleLbl.Size           = UDim2.new(0.55, 0, 1, 0)
-TitleLbl.Position       = UDim2.new(0, 28, 0, 0)
-TitleLbl.BackgroundTransparency = 1
-TitleLbl.Text           = "FERAL"
-TitleLbl.TextColor3     = CFG.Text
-TitleLbl.Font           = Enum.Font.GothamBold
-TitleLbl.TextSize       = 15
-TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
-TitleLbl.ZIndex         = 7
-
-local VersionBadge = Instance.new("TextLabel", Header)
-VersionBadge.Size          = UDim2.new(0, 34, 0, 16)
-VersionBadge.AnchorPoint   = Vector2.new(0, 0.5)
-VersionBadge.Position      = UDim2.new(0, 72, 0.5, 1)
-VersionBadge.BackgroundColor3 = CFG.Surface3
-VersionBadge.BackgroundTransparency = 0
-VersionBadge.Text          = "v5.0"
-VersionBadge.TextColor3    = CFG.SubText
-VersionBadge.Font          = Enum.Font.GothamBold
-VersionBadge.TextSize      = 9
-VersionBadge.BorderSizePixel = 0
-VersionBadge.ZIndex        = 8
-Instance.new("UICorner", VersionBadge).CornerRadius = UDim.new(0, 5)
-
--- SAFE badge
-local SafeBadge = Instance.new("TextLabel", Header)
-SafeBadge.Size          = UDim2.new(0, 40, 0, 18)
-SafeBadge.AnchorPoint   = Vector2.new(1, 0.5)
-SafeBadge.Position      = UDim2.new(1, -50, 0.5, 0)
-SafeBadge.BackgroundColor3 = CFG.AccentGreen
-SafeBadge.BackgroundTransparency = 0.25
-SafeBadge.Text          = "SAFE"
-SafeBadge.TextColor3    = Color3.new(1, 1, 1)
-SafeBadge.Font          = Enum.Font.GothamBold
-SafeBadge.TextSize      = 9
-SafeBadge.BorderSizePixel = 0
-SafeBadge.ZIndex        = 7
-Instance.new("UICorner", SafeBadge).CornerRadius = UDim.new(0, 6)
-
--- Close button
-local CloseBtn = Instance.new("TextButton", Header)
-CloseBtn.Size           = UDim2.new(0, 34, 0, 34)
-CloseBtn.AnchorPoint    = Vector2.new(1, 0.5)
-CloseBtn.Position       = UDim2.new(1, -8, 0.5, 0)
-CloseBtn.BackgroundColor3 = CFG.Surface3
-CloseBtn.Text           = "✕"
-CloseBtn.TextColor3     = CFG.SubText
-CloseBtn.Font           = Enum.Font.GothamBold
-CloseBtn.TextSize       = 13
-CloseBtn.BorderSizePixel = 0
-CloseBtn.ZIndex         = 7
-Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 10)
-CloseBtn.MouseButton1Click:Connect(function()
-    Main.Visible = not Main.Visible
-    toast(Main.Visible and "Panel opened" or "Panel hidden", CFG.Accent, "🐾")
-end)
-CloseBtn.MouseEnter:Connect(function()
-    tw(CloseBtn, EaseOutF, { BackgroundColor3 = CFG.AccentRed, TextColor3 = Color3.new(1,1,1) })
-end)
-CloseBtn.MouseLeave:Connect(function()
-    tw(CloseBtn, EaseOutF, { BackgroundColor3 = CFG.Surface3, TextColor3 = CFG.SubText })
 end)
 
--- Header drag pill
-local DragPill = Instance.new("Frame", Header)
-DragPill.Size          = UDim2.new(0, 32, 0, 3)
-DragPill.AnchorPoint   = Vector2.new(0.5, 1)
-DragPill.Position      = UDim2.new(0.5, 0, 1, -2)
-DragPill.BackgroundColor3 = CFG.Border
-DragPill.BorderSizePixel = 0
-DragPill.ZIndex        = 7
-Instance.new("UICorner", DragPill).CornerRadius = UDim.new(1, 0)
-
--- ── DRAG ─────────────────────────────────────────────────────────
-local _drag, _ds, _do2
-Header.InputBegan:Connect(function(inp)
-    if inp.UserInputType == Enum.UserInputType.MouseButton1
-    or inp.UserInputType == Enum.UserInputType.Touch then
-        _drag = true; _ds = inp.Position; _do2 = Main.Position
-    end
+-- ============================================================
+-- 25. АНИМАЦИЯ ОТКРЫТИЯ
+-- ============================================================
+task.defer(function()
+    -- [BUG#1 FIX] tween = tw, работает
+    tween(MainFrame, {Size = W_FULL}, 0.38,
+        Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    setBlur(true)
+    task.wait(0.45)
+    showToast("FERAL v7 загружен!", "🐾", T.Accent)
 end)
-track(UserInputService.InputChanged:Connect(function(inp)
-    if _drag and (inp.UserInputType == Enum.UserInputType.MouseMovement
-               or inp.UserInputType == Enum.UserInputType.Touch) then
-        local d = inp.Position - _ds
-        Main.Position = UDim2.new(_do2.X.Scale, _do2.X.Offset+d.X, _do2.Y.Scale, _do2.Y.Offset+d.Y)
-    end
-end))
-track(UserInputService.InputEnded:Connect(function(inp)
-    if inp.UserInputType == Enum.UserInputType.MouseButton1
-    or inp.UserInputType == Enum.UserInputType.Touch then _drag = false end
-end))
 
--- ── CONTENT FRAME ─────────────────────────────────────────────────
-local ContentFrame = Instance.new("Frame", Main)
-ContentFrame.Position        = UDim2.new(0, 0, 0, HEADER_H)
-ContentFrame.Size            = UDim2.new(1, 0, 1, -HEADER_H - TAB_H)
-ContentFrame.BackgroundTransparency = 1
-ContentFrame.BorderSizePixel = 0
-ContentFrame.ClipsDescendants = true
-ContentFrame.ZIndex          = 6
-
--- ── TAB BAR v5 — pill indicator ───────────────────────────────────
-local TabBar = Instance.new("Frame", Main)
-TabBar.AnchorPoint     = Vector2.new(0, 1)
-TabBar.Position        = UDim2.new(0, 0, 1, 0)
-TabBar.Size            = UDim2.new(1, 0, 0, TAB_H)
-TabBar.BackgroundColor3 = CFG.Surface
-TabBar.BorderSizePixel = 0
-TabBar.ZIndex          = 7
-Instance.new("UICorner", TabBar).CornerRadius = UDim.new(0, DEVICE.Corner)
--- top-corner patch
-local TBPatch = Instance.new("Frame", TabBar)
-TBPatch.Size           = UDim2.new(1, 0, 0.5, 0)
-TBPatch.BackgroundColor3 = CFG.Surface
-TBPatch.BorderSizePixel = 0
-
--- Top separator line
-local TabLine = Instance.new("Frame", TabBar)
-TabLine.Size           = UDim2.new(1, 0, 0, 1)
-TabLine.BackgroundColor3 = CFG.Border
-TabLine.BorderSizePixel = 0
-TabLine.ZIndex         = 7
-
-local TabLayout = Instance.new("UIListLayout", TabBar)
-TabLayout.FillDirection        = Enum.FillDirection.Horizontal
-TabLayout.SortOrder            = Enum.SortOrder.LayoutOrder
-TabLayout.VerticalAlignment    = Enum.VerticalAlignment.Center
-TabLayout.HorizontalAlignment  = Enum.HorizontalAlignment.Center
-TabLayout.Padding              = UDim.new(0, 0)
-
--- Sliding indicator pill
-local TabIndicator = Instance.new("Frame", TabBar)
-TabIndicator.Size           = UDim2.new(0, PW/4 - 12, 0, 36)
-TabIndicator.AnchorPoint    = Vector2.new(0, 0.5)
-TabIndicator.Position       = UDim2.new(0, 6, 0.5, 0)
-TabIndicator.BackgroundColor3 = CFG.Surface3
-TabIndicator.BorderSizePixel = 0
-TabIndicator.ZIndex         = 8
-Instance.new("UICorner", TabIndicator).CornerRadius = UDim.new(0, 10)
--- top glow line on indicator
-local IndGlow = Instance.new("Frame", TabIndicator)
-IndGlow.Size           = UDim2.new(0.5, 0, 0, 2)
-IndGlow.AnchorPoint    = Vector2.new(0.5, 0)
-IndGlow.Position       = UDim2.new(0.5, 0, 0, 0)
-IndGlow.BackgroundColor3 = CFG.Accent
-IndGlow.BorderSizePixel  = 0
-Instance.new("UICorner", IndGlow).CornerRadius = UDim.new(1, 0)
-
--- ── TAB SYSTEM ────────────────────────────────────────────────────
-local _pages, _tabBtns, _tabOrder = {}, {}, 0
-local _tabList = {}   -- ordered list for indicator position
-
-local function activateTab(name)
-    -- find index for indicator slide
-    local idx = 0
-    for i, n in ipairs(_tabList) do if n == name then idx = i - 1; break end end
-    local slotW = PW / 4
-    tw(TabIndicator, Spring, {
-        Position = UDim2.new(0, idx * slotW + 6, 0.5, 0)
-    })
-    for n, pg in pairs(_pages) do pg.Visible = (n == name) end
-    for n, bt in pairs(_tabBtns) do
-        local on = (n == name)
-        local lbl = bt:FindFirstChildOfClass("TextLabel")
-        if lbl then
-            tw(lbl, EaseOut, {
-                TextColor3 = on and CFG.Text or CFG.SubText,
-                TextTransparency = on and 0 or 0.2,
-            })
-        end
-    end
-end
-
-local function addTab(name, icon)
-    _tabOrder = _tabOrder + 1
-    _tabList[#_tabList+1] = name
-    local btn = Instance.new("TextButton", TabBar)
-    btn.LayoutOrder           = _tabOrder
-    btn.Size                  = UDim2.new(0, PW/4, 0, TAB_H - 4)
-    btn.BackgroundTransparency = 1
-    btn.BorderSizePixel       = 0
-    btn.ZIndex                = 9
-    btn.Text                  = ""
-    local bl = Instance.new("TextLabel", btn)
-    bl.Size               = UDim2.new(1, 0, 1, 0)
-    bl.BackgroundTransparency = 1
-    bl.Text               = icon.."\n"..name
-    bl.TextColor3         = CFG.SubText
-    bl.Font               = Enum.Font.GothamBold
-    bl.TextSize           = DEVICE.FontTab
-    bl.ZIndex             = 10
-    _tabBtns[name] = btn
-    local page = Instance.new("ScrollingFrame", ContentFrame)
-    page.Size                  = UDim2.new(1, 0, 1, 0)
-    page.BackgroundTransparency = 1
-    page.BorderSizePixel       = 0
-    page.ScrollBarThickness    = 2
-    page.ScrollBarImageColor3  = CFG.Accent
-    page.AutomaticCanvasSize   = Enum.AutomaticSize.Y
-    page.CanvasSize            = UDim2.new(0, 0, 0, 0)
-    page.Visible               = false
-    page.ZIndex                = 6
-    local ll = Instance.new("UIListLayout", page)
-    ll.Padding              = UDim.new(0, 6)
-    ll.SortOrder            = Enum.SortOrder.LayoutOrder
-    ll.HorizontalAlignment  = Enum.HorizontalAlignment.Center
-    local pp = Instance.new("UIPadding", page)
-    pp.PaddingTop    = UDim.new(0, 10)
-    pp.PaddingLeft   = UDim.new(0, 10)
-    pp.PaddingRight  = UDim.new(0, 10)
-    pp.PaddingBottom = UDim.new(0, 12)
-    _pages[name] = page
-    btn.MouseButton1Click:Connect(function() activateTab(name) end)
-    return page
-end
-
--- ── UI COMPONENTS v5 ─────────────────────────────────────────────
-local _rOrder = 0
-local function no() _rOrder = _rOrder+1; return _rOrder end
-
--- Banner (info strip)
-local function banner(page, text, color)
-    color = color or CFG.AccentAmber
-    local f = Instance.new("Frame", page)
-    f.LayoutOrder          = no()
-    f.Size                 = UDim2.new(1, 0, 0, 38)
-    f.BackgroundColor3     = color
-    f.BackgroundTransparency = 0.86
-    f.BorderSizePixel      = 0
-    Instance.new("UICorner", f).CornerRadius = UDim.new(0, 10)
-    local accent = Instance.new("Frame", f)
-    accent.Size            = UDim2.new(0, 3, 0.65, 0)
-    accent.Position        = UDim2.new(0, 0, 0.175, 0)
-    accent.BackgroundColor3 = color
-    accent.BorderSizePixel = 0
-    Instance.new("UICorner", accent).CornerRadius = UDim.new(1, 0)
-    local l = Instance.new("TextLabel", f)
-    l.Size                 = UDim2.new(1, -18, 1, 0)
-    l.Position             = UDim2.new(0, 12, 0, 0)
-    l.BackgroundTransparency = 1
-    l.Text                 = text
-    l.TextColor3           = color
-    l.Font                 = Enum.Font.GothamMedium
-    l.TextSize             = 9
-    l.TextXAlignment       = Enum.TextXAlignment.Left
-    l.TextWrapped          = true
-end
-
--- Section divider
-local function div(page, label)
-    local f = Instance.new("Frame", page)
-    f.LayoutOrder          = no()
-    f.Size                 = UDim2.new(1, 0, 0, 24)
-    f.BackgroundTransparency = 1
-    f.BorderSizePixel      = 0
-    -- left line
-    local line = Instance.new("Frame", f)
-    line.Size              = UDim2.new(1, 0, 0, 1)
-    line.Position          = UDim2.new(0, 0, 0.5, 0)
-    line.BackgroundColor3  = CFG.Border
-    line.BorderSizePixel   = 0
-    local bg = Instance.new("Frame", f)
-    bg.Size                = UDim2.new(0, 0, 1, 0)
-    bg.BackgroundTransparency = 1
-    bg.AutomaticSize       = Enum.AutomaticSize.X
-    local l = Instance.new("TextLabel", bg)
-    l.Size                 = UDim2.new(0, 0, 1, 0)
-    l.AutomaticSize        = Enum.AutomaticSize.X
-    l.BackgroundColor3     = CFG.Background
-    l.BackgroundTransparency = 0
-    l.Text                 = "  "..label:upper().."  "
-    l.TextColor3           = CFG.SubText
-    l.Font                 = Enum.Font.GothamBold
-    l.TextSize             = 9
-    l.TextXAlignment       = Enum.TextXAlignment.Left
-    l.BorderSizePixel      = 0
-end
-
--- Toggle row v5 — glow on change
-local function tog(page, label, key, hint, toastText, toastIcon)
-    local RH = DEVICE.RowH + (hint and 14 or 0)
-    local row = Instance.new("Frame", page)
-    row.LayoutOrder        = no()
-    row.Size               = UDim2.new(1, 0, 0, RH)
-    row.BackgroundColor3   = CFG.Surface
-    row.BorderSizePixel    = 0
-    Instance.new("UICorner", row).CornerRadius = UDim.new(0, DEVICE.SmallCorner)
-    local rs = Instance.new("UIStroke", row)
-    rs.Color               = CFG.Border
-    rs.Thickness           = 1
-    rs.ApplyStrokeMode     = Enum.ApplyStrokeMode.Border
-
-    local lh = hint and RH - 14 or RH
-    local lbl = Instance.new("TextLabel", row)
-    lbl.Size               = UDim2.new(1, -68, 0, lh)
-    lbl.Position           = UDim2.new(0, 14, 0, 0)
-    lbl.BackgroundTransparency = 1
-    lbl.Text               = label
-    lbl.TextColor3         = CFG.Text
-    lbl.Font               = Enum.Font.GothamMedium
-    lbl.TextSize           = DEVICE.FontBody
-    lbl.TextXAlignment     = Enum.TextXAlignment.Left
-
-    if hint then
-        local sl = Instance.new("TextLabel", row)
-        sl.Size            = UDim2.new(1, -68, 0, 16)
-        sl.Position        = UDim2.new(0, 14, 0, lh - 2)
-        sl.BackgroundTransparency = 1
-        sl.Text            = hint
-        sl.TextColor3      = CFG.SubText
-        sl.Font            = Enum.Font.Gotham
-        sl.TextSize        = DEVICE.FontSub
-        sl.TextXAlignment  = Enum.TextXAlignment.Left
-    end
-
-    -- Toggle pill
-    local pill = Instance.new("Frame", row)
-    pill.Size              = UDim2.new(0, 46, 0, 26)
-    pill.AnchorPoint       = Vector2.new(1, 0.5)
-    pill.Position          = UDim2.new(1, -12, 0.5, 0)
-    pill.BackgroundColor3  = CFG.Muted
-    pill.BorderSizePixel   = 0
-    Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
-
-    -- Pill glow stroke
-    local pillGlow = Instance.new("UIStroke", pill)
-    pillGlow.Color         = CFG.Accent
-    pillGlow.Thickness     = 1.5
-    pillGlow.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    pillGlow.Transparency  = 1  -- hidden by default
-
-    local knob = Instance.new("Frame", pill)
-    knob.Size              = UDim2.new(0, 18, 0, 18)
-    knob.AnchorPoint       = Vector2.new(0.5, 0.5)
-    knob.Position          = UDim2.new(0, 14, 0.5, 0)
-    knob.BackgroundColor3  = CFG.SubText
-    knob.BorderSizePixel   = 0
-    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
-
-    local function refresh(animate)
-        local on = CFG[key]
-        local ti = animate and Spring or Linear
-        tw(knob, ti, {
-            Position          = on and UDim2.new(1, -14, 0.5, 0) or UDim2.new(0, 14, 0.5, 0),
-            BackgroundColor3  = on and Color3.new(1, 1, 1) or CFG.SubText,
-            Size              = on and UDim2.new(0, 20, 0, 20) or UDim2.new(0, 18, 0, 18),
-        })
-        tw(pill, EaseOut, {
-            BackgroundColor3 = on and CFG.Accent or CFG.Muted,
-        })
-        -- glow flash
-        if animate then
-            pillGlow.Color       = on and CFG.AccentGreen or CFG.AccentRed
-            pillGlow.Transparency = 0
-            task.delay(0.4, function()
-                tw(pillGlow, EaseOut, { Transparency = 1 })
-            end)
-        else
-            pillGlow.Transparency = 1
-        end
-        -- border flash on row
-        if animate then
-            rs.Color = on and CFG.AccentGreen or CFG.AccentRed
-            task.delay(0.5, function()
-                pcall(function() tw(rs, EaseOut, { Color = CFG.Border }) end)
-            end)
-        end
-    end
-
-    local btn = Instance.new("TextButton", row)
-    btn.Size               = UDim2.new(1, 0, 1, 0)
-    btn.BackgroundTransparency = 1
-    btn.Text               = ""
-    btn.MouseButton1Click:Connect(function()
-        CFG[key] = not CFG[key]
-        refresh(true)
-        local on = CFG[key]
-        toast(
-            (toastText or label).." "..(on and "ON" or "OFF"),
-            on and CFG.AccentGreen or CFG.AccentRed,
-            toastIcon or (on and "✓" or "✗")
-        )
+-- ============================================================
+-- 26. ВЫГРУЗКА
+-- ============================================================
+local function Unload()
+    pcall(function()
+        if origFogEnd   then Lighting.FogEnd         = origFogEnd   end
+        if origFogStart then Lighting.FogStart        = origFogStart end
+        if origAmbient  then Lighting.Ambient         = origAmbient  end
+        if origOutdoor  then Lighting.OutdoorAmbient  = origOutdoor  end
+        if origBright   then Lighting.Brightness      = origBright   end
+        if origTime     then Lighting.ClockTime       = origTime     end
     end)
-    -- hover
-    btn.MouseEnter:Connect(function()
-        tw(row, EaseOutF, { BackgroundColor3 = CFG.Surface2 })
+    pcall(function()
+        local hum = getHum()
+        if hum then hum.WalkSpeed = baseSpeed end
     end)
-    btn.MouseLeave:Connect(function()
-        tw(row, EaseOutF, { BackgroundColor3 = CFG.Surface })
-    end)
-    refresh(false)
-end
-
--- Slider row v5 — handle glow on drag
-local function sld(page, label, key, minV, maxV, fmt)
-    local row = Instance.new("Frame", page)
-    row.LayoutOrder        = no()
-    row.Size               = UDim2.new(1, 0, 0, DEVICE.SliderH)
-    row.BackgroundColor3   = CFG.Surface
-    row.BorderSizePixel    = 0
-    Instance.new("UICorner", row).CornerRadius = UDim.new(0, DEVICE.SmallCorner)
-    local rs = Instance.new("UIStroke", row)
-    rs.Color               = CFG.Border
-    rs.Thickness           = 1
-    rs.ApplyStrokeMode     = Enum.ApplyStrokeMode.Border
-
-    local lbl = Instance.new("TextLabel", row)
-    lbl.Size               = UDim2.new(0.6, 0, 0, 24)
-    lbl.Position           = UDim2.new(0, 14, 0, 8)
-    lbl.BackgroundTransparency = 1
-    lbl.Text               = label
-    lbl.TextColor3         = CFG.Text
-    lbl.Font               = Enum.Font.GothamMedium
-    lbl.TextSize           = DEVICE.FontBody
-    lbl.TextXAlignment     = Enum.TextXAlignment.Left
-
-    local vl = Instance.new("TextLabel", row)
-    vl.Size                = UDim2.new(0.36, 0, 0, 24)
-    vl.Position            = UDim2.new(0.62, 0, 0, 8)
-    vl.BackgroundTransparency = 1
-    vl.TextColor3          = CFG.Accent
-    vl.Font                = Enum.Font.GothamBold
-    vl.TextSize            = DEVICE.FontBody
-    vl.TextXAlignment      = Enum.TextXAlignment.Right
-
-    -- Track
-    local trackBg = Instance.new("Frame", row)
-    trackBg.Position       = UDim2.new(0, 14, 0, 40)
-    trackBg.Size           = UDim2.new(1, -28, 0, 5)
-    trackBg.BackgroundColor3 = CFG.Muted
-    trackBg.BorderSizePixel = 0
-    Instance.new("UICorner", trackBg).CornerRadius = UDim.new(1, 0)
-
-    local fill = Instance.new("Frame", trackBg)
-    fill.BackgroundColor3  = CFG.Accent
-    fill.BorderSizePixel   = 0
-    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
-
-    -- Handle
-    local handle = Instance.new("Frame", trackBg)
-    handle.Size            = UDim2.new(0, 18, 0, 18)
-    handle.AnchorPoint     = Vector2.new(0.5, 0.5)
-    handle.BackgroundColor3 = Color3.new(1, 1, 1)
-    handle.BorderSizePixel = 0
-    Instance.new("UICorner", handle).CornerRadius = UDim.new(1, 0)
-    -- Handle shadow ring
-    local hRing = Instance.new("UIStroke", handle)
-    hRing.Color            = CFG.Accent
-    hRing.Thickness        = 2
-    hRing.ApplyStrokeMode  = Enum.ApplyStrokeMode.Border
-    hRing.Transparency     = 1
-
-    local function disp(v)
-        local t = (v - minV) / (maxV - minV)
-        fill.Size          = UDim2.new(t, 0, 1, 0)
-        handle.Position    = UDim2.new(t, 0, 0.5, 0)
-        vl.Text            = string.format(fmt or "%d", v)
-        fill.BackgroundColor3 = lerpColor(CFG.AccentGreen, CFG.Accent, t)
-    end
-    disp(CFG[key] or minV)
-
-    local hb = Instance.new("TextButton", trackBg)
-    hb.Size                = UDim2.new(1, 24, 0, 36)
-    hb.Position            = UDim2.new(0, -12, 0.5, -18)
-    hb.BackgroundTransparency = 1
-    hb.Text                = ""
-    hb.ZIndex              = 8
-
-    local sliding = false
-    local function slideAt(x)
-        local t = math.clamp((x - trackBg.AbsolutePosition.X) / trackBg.AbsoluteSize.X, 0, 1)
-        CFG[key] = math.floor(minV + t * (maxV - minV) + 0.5)
-        disp(CFG[key])
-    end
-
-    hb.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1
-        or i.UserInputType == Enum.UserInputType.Touch then
-            sliding = true
-            slideAt(i.Position.X)
-            -- handle glow on
-            tw(handle, SpringF, { Size = UDim2.new(0, 22, 0, 22) })
-            tw(hRing, EaseOutF, { Transparency = 0.2 })
-            tw(row, EaseOutF, { BackgroundColor3 = CFG.Surface2 })
+    -- Восстановить CanCollide после Noclip
+    pcall(function()
+        local c = getChar()
+        if not c then return end
+        for _, part in ipairs(c:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = true
+            end
         end
     end)
-    hb.InputChanged:Connect(function(i)
-        if sliding and (i.UserInputType == Enum.UserInputType.MouseMovement
-                     or i.UserInputType == Enum.UserInputType.Touch) then
-            slideAt(i.Position.X)
+    pcall(function()
+        for _, m in ipairs(Workspace:GetChildren()) do
+            if m:IsA("Model") then
+                local hrp = m:FindFirstChild("HumanoidRootPart")
+                if hrp and hrp:GetAttribute("FERAL_HitboxExpanded") then
+                    local orig = hrp:GetAttribute("FERAL_HitboxOrig")
+                    if orig then hrp.Size = Vector3.new(orig[1], orig[2], orig[3]) end
+                    hrp:SetAttribute("FERAL_HitboxExpanded", nil)
+                    hrp:SetAttribute("FERAL_HitboxOrig", nil)
+                end
+            end
         end
     end)
-    hb.InputEnded:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1
-        or i.UserInputType == Enum.UserInputType.Touch then
-            sliding = false
-            tw(handle, Spring, { Size = UDim2.new(0, 18, 0, 18) })
-            tw(hRing, EaseOut, { Transparency = 1 })
-            tw(row, EaseOutF, { BackgroundColor3 = CFG.Surface })
+    pcall(function()
+        local tool = getTool()
+        if tool then
+            tool:SetAttribute("FERAL_BiteApplied", nil)
+            for _, part in ipairs(tool:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    local orig = part:GetAttribute("FERAL_OrigSize")
+                    if orig then
+                        part.Size = Vector3.new(orig[1], orig[2], orig[3])
+                        part:SetAttribute("FERAL_OrigSize", nil)
+                    end
+                end
+            end
         end
     end)
-end
 
--- ══════════════════════════════════════════════════════════════════
---  POPULATE TABS
--- ══════════════════════════════════════════════════════════════════
+    DisconnectAll()
+    clearESP()
+    setBlur(false)
+    pcall(function() Blur:Destroy() end)
+    pcall(function() ScreenGui:Destroy() end)
 
-local pgC = addTab("Combat","⚔️")
-banner(pgC, "⚡ Bite range hard-capped at 10st — matches server validation window", CFG.AccentGreen)
-div(pgC,"Hunt")
-tog(pgC,"Auto Hunt",    "AutoHunt",    "Tween chase + bite, range ≤10st",  "Auto Hunt",  "🗡")
-tog(pgC,"Stealth Mode", "StealthHunt", "Gaussian delay + position noise",  "Stealth",    "🥷")
-tog(pgC,"NPC Only",     "HuntNPCOnly", "Skip players as targets")
-div(pgC,"Bite Timing")
-sld(pgC,"CD Min (s)",   "BiteCDMin",   5, 20, "%.1f s")
-sld(pgC,"CD Max (s)",   "BiteCDMax",   8, 30, "%.1f s")
-div(pgC,"Aim")
-tog(pgC,"Silent Aim",   "SilentAim",   "Camera-only, server-invisible",    "Silent Aim", "🎯")
-sld(pgC,"Aim Radius",   "SilentAimRadius", 20, 200, "%d st")
-
-local pgS = addTab("Survive","🌿")
-banner(pgS, "🛡 Eat/Drink fires via remote with Gaussian timing + hysteresis", CFG.AccentGreen)
-div(pgS,"Hunger & Thirst")
-tog(pgS,"Auto Eat",    "AutoEat",    "Eat when hunger below threshold",  "Auto Eat",   "🍖")
-tog(pgS,"Auto Drink",  "AutoDrink",  "Drink when thirst below thresh",   "Auto Drink", "💧")
-tog(pgS,"Auto Growth", "AutoGrowth", "Full eat+drink loop for growth",   "Auto Grow",  "🌱")
-sld(pgS,"Hunger Thresh","HungerThresh", 10, 90, "%d%%")
-sld(pgS,"Thirst Thresh","ThirstThresh", 10, 90, "%d%%")
-div(pgS,"Amber")
-tog(pgS,"Amber Farm",  "AmberFarm",  "Quest fire — plausibility gated",  "Amber Farm", "💎")
-div(pgS,"Safety")
-tog(pgS,"Safe Mode",    "SafeMode",        "Extra Gaussian jitter on all timers")
-tog(pgS,"Pause Unfocus","PauseOnUnfocus",  "Stop automation on window blur")
-tog(pgS,"Anti-Log",     "AntiLogDetect",   "Suppress debug output")
-
-local pgV = addTab("ESP","👁")
-banner(pgV, "✅ All visual features are 100% client-side — server cannot detect", CFG.AccentGreen)
-div(pgV,"ESP")
-tog(pgV,"ESP",          "ESPEnabled", "Billboard tags on all targets",    "ESP",        "👁")
-tog(pgV,"Show NPCs",    "ESPNPCs",    "NPC tags — HP bar, distance")
-tog(pgV,"Show Players", "ESPPlayers", "Player tags — HP, Growth, dist")
-sld(pgV,"ESP Distance", "ESPDistance", 50, 800, "%d st")
-div(pgV,"HUD")
-tog(pgV,"Growth HUD",   "GrowthHUD",  "Multi-stat bars + budget counter", "Growth HUD", "🌱")
-div(pgV,"Lighting")
-tog(pgV,"Fullbright",   "Fullbright", "Remove shadow / darkness (5s tick)","Fullbright","☀️")
-
-local pgI = addTab("Info","🛡")
-banner(pgI, "v5.0 REMASTER — full UI redesign, all v4.1 logic preserved", CFG.AccentGreen)
-banner(pgI, "Gaussian jitter on all timers — no recognizable timing pattern", CFG.Accent)
-banner(pgI, "Idle drift pauses automation every 8–25s for 0.4–2.1s randomly", CFG.Accent)
-banner(pgI, "Action budget: max 180 remote fires/hour. HUD shows live count.", CFG.AccentAmber)
-banner(pgI, "F6 = panic stop all  ·  RightCtrl = toggle panel  ·  F9 = hunt  ·  F8 = ESP", CFG.SubText)
-
-activateTab("Combat")
-
--- ══════════════════════════════════════════════════════════════════
---  KEYBINDS
--- ══════════════════════════════════════════════════════════════════
-
-track(UserInputService.InputBegan:Connect(function(inp, gpe)
-    if gpe then return end
-    if inp.KeyCode == Enum.KeyCode.RightControl then
-        Main.Visible = not Main.Visible
-        toast(Main.Visible and "Panel opened" or "Panel hidden", CFG.Accent, "🐾")
-    elseif inp.KeyCode == Enum.KeyCode.F9 then
-        CFG.AutoHunt = not CFG.AutoHunt
-        toast("Auto Hunt "..(CFG.AutoHunt and "ON" or "OFF"),
-              CFG.AutoHunt and CFG.AccentGreen or CFG.AccentRed, "🗡")
-    elseif inp.KeyCode == Enum.KeyCode.F8 then
-        CFG.ESPEnabled = not CFG.ESPEnabled
-        toast("ESP "..(CFG.ESPEnabled and "ON" or "OFF"),
-              CFG.ESPEnabled and CFG.AccentGreen or CFG.AccentRed, "👁")
-    elseif inp.KeyCode == Enum.KeyCode.F6 then
-        CFG.AutoHunt   = false; CFG.AutoEat    = false
-        CFG.AutoDrink  = false; CFG.AutoGrowth = false
-        CFG.AmberFarm  = false; CFG.SilentAim  = false
-        toast("All features OFF — panic stop", CFG.AccentRed, "🛑")
+    if getgenv then
+        getgenv().FERAL_V7_LOADED = false
+        getgenv().FERAL_V7_UNLOAD = nil
     end
-end))
-
--- ══════════════════════════════════════════════════════════════════
---  UNLOAD
--- ══════════════════════════════════════════════════════════════════
-
-function _G.FERAL.Unload()
-    for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
-    CFG.Fullbright = false; runFullbright(0)
-    for _, e in pairs(_esp) do pcall(function() e.bb:Destroy() end) end
-    _esp = {}
-    local gui = HOST:FindFirstChild("FERAL_HUB")
-    if gui then gui:Destroy() end
-    _G.FERAL = nil
 end
 
--- ══════════════════════════════════════════════════════════════════
---  BOOT
--- ══════════════════════════════════════════════════════════════════
+if getgenv then getgenv().FERAL_V7_UNLOAD = Unload end
 
-refreshWorldCache()
-toast("FERAL v5.0 — remastered & ready", CFG.AccentGreen, "🐾")
+Conn(UserInputSvc.InputBegan, function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.Delete then Unload() end
 end)
-if not ok then
-    -- surface the real error into Delta console
-    local s, e2 = pcall(function()
-        local sg = game:GetService("CoreGui")
-        local old = sg:FindFirstChild("FERAL_ERR")
-        if old then old:Destroy() end
-        local sg2 = Instance.new("ScreenGui"); sg2.Name="FERAL_ERR"
-        sg2.ResetOnSpawn=false; sg2.IgnoreGuiInset=true; sg2.DisplayOrder=9999
-        local ok3, h = pcall(function() return gethui end)
-        sg2.Parent = (ok3 and type(h)=="function" and pcall(h) and select(2,pcall(h))) or sg
-        local f = Instance.new("TextLabel",sg2)
-        f.Size=UDim2.new(1,0,0,80); f.Position=UDim2.new(0,0,0.5,-40)
-        f.BackgroundColor3=Color3.fromRGB(20,0,0); f.TextColor3=Color3.fromRGB(255,80,80)
-        f.Font=Enum.Font.GothamBold; f.TextSize=12; f.TextWrapped=true
-        f.Text="FERAL ERR: "..tostring(err)
-    end)
-    warn("FERAL v5 error: "..tostring(err))
-end
