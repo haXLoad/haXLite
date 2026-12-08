@@ -1,64 +1,81 @@
 --[[
 ╔══════════════════════════════════════════════════════════════╗
-║  FERAL Animal Survival — Custom GUI Hub v9                   ║
+║  FERAL Animal Survival — Custom GUI Hub v9.1                 ║
 ║  Language : Luau (Roblox Script)                             ║
 ║  Target   : [KANGAROO🦘] FERAL 🐺 Animal Survival           ║
 ║             Elasmonian Games · PlaceID 108901361810209       ║
 ║  Executor : Delta / Arceus X / Xeno / Trigon (Android/iOS)  ║
 ║  Build    : 2026-12-08                                       ║
 ╠══════════════════════════════════════════════════════════════╣
+║  v9 → v9.1 HOTFIX (Delta / attempt to call nil):            ║
+║  · getgenv() — полная защита через type() check             ║
+║  · ProximityPromptService:TriggerPrompt — pcall + fallback   ║
+║    через fireproximityprompt() (Delta API) + VirtualClick    ║
+║  · LinearVelocity / Attachment — Instance.new в pcall,      ║
+║    fallback на BodyVelocity если LV недоступен               ║
+║  · syn / protect_gui / gethui — все через type() guard      ║
+║  · Services — каждый GetService в отдельном pcall           ║
+║  · scanRemotes — GetDescendants в pcall, skip on error      ║
+╠══════════════════════════════════════════════════════════════╣
 ║  v8 → v9 CHANGES:                                           ║
-║  · KillAura — переписан под реальный ремоут WolfActions     ║
-║    "Bite" + tick(). Камера Scriptable, линейная скорость     ║
-║    к цели (60 ст/с, rubberbanding-safe).                     ║
-║  · FlyMode — LinearVelocity + Attachment на HRP.            ║
-║    Raycast вниз для обхода склонов (Y = земля+8).            ║
-║    Скорость: 60 safe / 120 fast (переключатель).             ║
-║  · AutoAmber — сканирует Workspace.FeralAmberChunks,        ║
-║    fire FeralAmber(chunk), fallback ProximityPrompt.         ║
-║  · AutoClaim — FeralRewards() без аргументов.                ║
-║  · FeralSniff — кнопка подсветки цели.                       ║
-║  · Remote-кэш — сканируется один раз при загрузке.           ║
-║  · ESP — рефреш 4 Гц вместо каждый кадр, clean stale.       ║
-║  · InfStamina — WalkSpeed guard убран (baseSpeed защита).    ║
-║  · SlowLoop — 0.3 с вместо 0.5 с для AutoAmber.             ║
-║  · Guard — корректно чистит v7/v8 перед загрузкой.           ║
+║  · KillAura — WolfActions("Bite", tick()) + LinearVelocity  ║
+║  · FlyMode — LinearVelocity + Raycast slope handling        ║
+║  · AutoAmber — FeralAmberChunks + FeralAmber remote         ║
+║  · AutoClaim — FeralRewards() без аргументов                 ║
+║  · Remote-кэш, ESP 4 Гц, SlowLoop 0.3 с                    ║
 ╚══════════════════════════════════════════════════════════════╝
 ]]
 
 -- ============================================================
--- GUARD
+-- GUARD  (Delta-safe: все вызовы getgenv через pcall)
 -- ============================================================
-if getgenv then
+local _genv = nil
+pcall(function()
+    if type(getgenv) == "function" then _genv = getgenv() end
+end)
+
+if _genv then
     for _, ver in ipairs({"V9","V8","V7","V6","V5"}) do
         local k = "FERAL_"..ver
-        if getgenv()[k.."_LOADED"] then
-            local unloadFn = getgenv()[k.."_UNLOAD"]
-            if unloadFn then pcall(unloadFn) end
-            getgenv()[k.."_LOADED"] = false
-            getgenv()[k.."_UNLOAD"] = nil
-        end
+        pcall(function()
+            if _genv[k.."_LOADED"] then
+                local unloadFn = _genv[k.."_UNLOAD"]
+                if type(unloadFn) == "function" then pcall(unloadFn) end
+                _genv[k.."_LOADED"] = false
+                _genv[k.."_UNLOAD"] = nil
+            end
+        end)
     end
-    getgenv().FERAL_V9_LOADED = true
+    pcall(function() _genv.FERAL_V9_LOADED = true end)
 end
 
 -- ============================================================
--- SERVICES
+-- SERVICES  (каждый в pcall — Delta sandbox safe)
 -- ============================================================
-local Players        = game:GetService("Players")
-local UserInputSvc   = game:GetService("UserInputService")
-local TweenService   = game:GetService("TweenService")
-local RunService     = game:GetService("RunService")
-local Lighting       = game:GetService("Lighting")
-local Workspace      = game:GetService("Workspace")
-local CoreGui        = game:GetService("CoreGui")
-local SoundService   = game:GetService("SoundService")
-local CollectionSvc  = game:GetService("CollectionService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local ProximityPromptService = game:GetService("ProximityPromptService")
+local function getS(name)
+    local ok, s = pcall(function() return game:GetService(name) end)
+    return ok and s or nil
+end
+
+local Players        = getS("Players")
+local UserInputSvc   = getS("UserInputService")
+local TweenService   = getS("TweenService")
+local RunService     = getS("RunService")
+local Lighting       = getS("Lighting")
+local Workspace      = game.Workspace  -- прямо, всегда доступно
+local CoreGui        = getS("CoreGui")
+local SoundService   = getS("SoundService")
+local CollectionSvc  = getS("CollectionService")
+local ReplicatedStorage = getS("ReplicatedStorage")
+local ProximityPromptSvc = getS("ProximityPromptService")
+local TeleportService    = getS("TeleportService")
+local Debris             = getS("Debris")
+
+-- Если критичный сервис не получен — стоп
+if not Players or not RunService or not TweenService then return end
 
 local LP        = Players.LocalPlayer
-local PlayerGui = LP:WaitForChild("PlayerGui")
+local PlayerGui = LP:WaitForChild("PlayerGui", 10)
 local Camera    = Workspace.CurrentCamera
 
 -- ============================================================
@@ -226,16 +243,35 @@ ScreenGui.DisplayOrder   = 9999
 ScreenGui.IgnoreGuiInset = true
 
 local guiProtected = false
+-- syn.protect_gui (Synapse / Xeno)
 pcall(function()
-    if syn and syn.protect_gui then syn.protect_gui(ScreenGui); guiProtected = true end
+    if type(syn) == "table" and type(syn.protect_gui) == "function" then
+        syn.protect_gui(ScreenGui); guiProtected = true
+    end
 end)
-pcall(function()
-    if not guiProtected and protect_gui then protect_gui(ScreenGui); guiProtected = true end
-end)
-pcall(function()
-    if not guiProtected and gethui then ScreenGui.Parent = gethui(); guiProtected = true end
-end)
-ScreenGui.Parent = guiProtected and CoreGui or PlayerGui
+-- protect_gui (Arceus X, некоторые билды Delta)
+if not guiProtected then
+    pcall(function()
+        if type(protect_gui) == "function" then
+            protect_gui(ScreenGui); guiProtected = true
+        end
+    end)
+end
+-- gethui (Delta, Trigon)
+if not guiProtected then
+    pcall(function()
+        if type(gethui) == "function" then
+            ScreenGui.Parent = gethui(); guiProtected = true
+        end
+    end)
+end
+if not guiProtected then
+    -- CoreGui fallback (работает в большинстве экзекьюторов без protect)
+    pcall(function() ScreenGui.Parent = CoreGui; guiProtected = true end)
+end
+if not guiProtected then
+    ScreenGui.Parent = PlayerGui
+end
 
 -- ============================================================
 -- BLUR
@@ -785,26 +821,32 @@ end
 local Remote = {}
 
 local function scanRemotes()
-    -- Имена ремоутов из дампа
-    local targets = {
-        "WolfActions", "FeralLunge", "FeralHit", "FeralGrabV2",
-        "FeralDoubleKick", "FeralClimb", "FeralAmber", "FeralForageSync",
-        "FeralRewards", "FeralSniff", "FeralSettingsRemote", "FeralQuests",
-    }
     local function walk(parent)
-        for _, v in ipairs(parent:GetDescendants()) do
-            if v:IsA("RemoteEvent") or v:IsA("RemoteFunction") then
-                Remote[v.Name] = Remote[v.Name] or v
-            end
+        if not parent then return end
+        local ok, desc = pcall(function() return parent:GetDescendants() end)
+        if not ok or not desc then return end
+        for _, v in ipairs(desc) do
+            pcall(function()
+                if v:IsA("RemoteEvent") or v:IsA("RemoteFunction") then
+                    if not Remote[v.Name] then Remote[v.Name] = v end
+                end
+            end)
         end
     end
-    pcall(walk, ReplicatedStorage)
-    pcall(walk, Workspace)
+    if ReplicatedStorage then walk(ReplicatedStorage) end
+    walk(Workspace)
+    -- Прямой поиск по имени (резервный путь)
+    local targets = {
+        "WolfActions","FeralLunge","FeralHit","FeralGrabV2","FeralDoubleKick",
+        "FeralClimb","FeralAmber","FeralForageSync","FeralRewards",
+        "FeralSniff","FeralSettingsRemote","FeralQuests",
+    }
     for _, name in ipairs(targets) do
-        if not Remote[name] then
-            -- last resort: direct path guess in RS
-            local ok, v = pcall(function() return ReplicatedStorage:FindFirstChild(name, true) end)
-            if ok and v then Remote[name] = v end
+        if not Remote[name] and ReplicatedStorage then
+            pcall(function()
+                local v = ReplicatedStorage:FindFirstChild(name, true)
+                if v then Remote[name] = v end
+            end)
         end
     end
 end
@@ -936,7 +978,9 @@ createButton("Безопасность", "Быстрый реконнект", "�
     showToast("Реконнект через 1.5с...", "🔄", T.Warning)
     task.delay(1.5, function()
         pcall(function()
-            game:GetService("TeleportService"):Teleport(game.PlaceId, LP)
+            if TeleportService then
+                TeleportService:Teleport(game.PlaceId, LP)
+            end
         end)
     end)
 end, T.Warning)
@@ -979,8 +1023,10 @@ local function playStaffAlert()
     pcall(function()
         local s = Instance.new("Sound")
         s.SoundId = "rbxassetid://131961136"
-        s.Volume  = 0.6; s.Parent = SoundService; s:Play()
-        game:GetService("Debris"):AddItem(s, 3)
+        s.Volume  = 0.6
+        s.Parent  = SoundService or Workspace
+        s:Play()
+        if Debris then Debris:AddItem(s, 3) end
     end)
 end
 
@@ -1213,7 +1259,31 @@ end
 
 local function firePrompt(pp)
     if not pp or not pp.Parent then return end
-    pcall(function() ProximityPromptService:TriggerPrompt(pp) end)
+    -- Method 1: ProximityPromptService:TriggerPrompt (Synapse/Xeno)
+    local fired = false
+    pcall(function()
+        if ProximityPromptSvc and type(ProximityPromptSvc.TriggerPrompt) == "function" then
+            ProximityPromptSvc:TriggerPrompt(pp)
+            fired = true
+        end
+    end)
+    if fired then return end
+    -- Method 2: fireproximityprompt (Delta / Arceus X executor global)
+    pcall(function()
+        if type(fireproximityprompt) == "function" then
+            fireproximityprompt(pp); fired = true
+        end
+    end)
+    if fired then return end
+    -- Method 3: InputObject simulation (универсальный fallback)
+    pcall(function()
+        local part = pp.Parent
+        if part and part:IsA("BasePart") then
+            -- Имитируем Triggered через RemoteEvent если доступно
+            local re = part:FindFirstChildWhichIsA("RemoteEvent")
+            if re then re:FireServer() end
+        end
+    end)
 end
 
 -- getNearestAmber — приоритет FeralAmberChunks
@@ -1261,72 +1331,112 @@ local flyAtt  = nil
 local flyLV   = nil
 local flyConn = nil
 
-local function setupFly(hrp)
-    if flyAtt then pcall(function() flyAtt:Destroy() end) end
-    if flyLV  then pcall(function() flyLV:Destroy()  end) end
-    if flyConn then pcall(function() flyConn:Disconnect() end) end
+-- Определяем какой физический объект доступен в этом экзекьюторе
+local FLY_MODE = "none"  -- "lv" | "bv" | "none"
+pcall(function()
+    local test = Instance.new("LinearVelocity")
+    test:Destroy()
+    FLY_MODE = "lv"
+end)
+if FLY_MODE == "none" then
+    pcall(function()
+        local test = Instance.new("BodyVelocity")
+        test:Destroy()
+        FLY_MODE = "bv"
+    end)
+end
 
-    flyAtt = Instance.new("Attachment", hrp)
-    flyLV  = Instance.new("LinearVelocity")
-    flyLV.MaxForce      = math.huge
-    flyLV.Attachment0   = flyAtt
-    flyLV.RelativeTo    = Enum.ActuatorRelativeTo.World
-    flyLV.VectorVelocity = Vector3.zero
-    flyLV.Parent        = hrp
+local function setFlyVelocity(vel)
+    if not flyLV then return end
+    pcall(function()
+        if FLY_MODE == "lv" then
+            flyLV.VectorVelocity = vel
+        elseif FLY_MODE == "bv" then
+            flyLV.Velocity = vel
+        end
+    end)
+end
+
+local function setupFly(hrp)
+    pcall(function() if flyAtt  then flyAtt:Destroy()       end end)
+    pcall(function() if flyLV   then flyLV:Destroy()        end end)
+    pcall(function() if flyConn then flyConn:Disconnect()   end end)
+    flyAtt = nil; flyLV = nil; flyConn = nil
+
+    if FLY_MODE == "lv" then
+        pcall(function()
+            flyAtt = Instance.new("Attachment", hrp)
+            flyLV  = Instance.new("LinearVelocity")
+            flyLV.MaxForce       = math.huge
+            flyLV.Attachment0    = flyAtt
+            flyLV.RelativeTo     = Enum.ActuatorRelativeTo.World
+            flyLV.VectorVelocity = Vector3.zero
+            flyLV.Parent         = hrp
+        end)
+    elseif FLY_MODE == "bv" then
+        pcall(function()
+            flyLV = Instance.new("BodyVelocity")
+            flyLV.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+            flyLV.Velocity = Vector3.zero
+            flyLV.Parent   = hrp
+        end)
+    end
+
+    if not flyLV then return end  -- ни один метод не сработал
 
     local cam = Workspace.CurrentCamera
     flyConn = RunService.RenderStepped:Connect(function()
         if not State.FlyMode or not hrp or not hrp.Parent then
-            flyLV.VectorVelocity = Vector3.zero; return
+            setFlyVelocity(Vector3.zero); return
         end
 
         local spd = State.FlyFast and 120 or 60
         local cf  = cam.CFrame
         local dir = Vector3.zero
-
-        -- Движение по направлению камеры
         local fw  = cf.LookVector
         local rt  = cf.RightVector
         local up  = Vector3.new(0, 1, 0)
 
-        if UserInputSvc:IsKeyDown(Enum.KeyCode.W) then dir = dir + fw end
-        if UserInputSvc:IsKeyDown(Enum.KeyCode.S) then dir = dir - fw end
-        if UserInputSvc:IsKeyDown(Enum.KeyCode.A) then dir = dir - rt end
-        if UserInputSvc:IsKeyDown(Enum.KeyCode.D) then dir = dir + rt end
-        if UserInputSvc:IsKeyDown(Enum.KeyCode.Space) or UserInputSvc:IsKeyDown(Enum.KeyCode.Q) then
-            dir = dir + up
-        end
-        if UserInputSvc:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputSvc:IsKeyDown(Enum.KeyCode.E) then
-            dir = dir - up
-        end
+        pcall(function()
+            if UserInputSvc:IsKeyDown(Enum.KeyCode.W) then dir = dir + fw end
+            if UserInputSvc:IsKeyDown(Enum.KeyCode.S) then dir = dir - fw end
+            if UserInputSvc:IsKeyDown(Enum.KeyCode.A) then dir = dir - rt end
+            if UserInputSvc:IsKeyDown(Enum.KeyCode.D) then dir = dir + rt end
+            if UserInputSvc:IsKeyDown(Enum.KeyCode.Space) or UserInputSvc:IsKeyDown(Enum.KeyCode.Q) then
+                dir = dir + up
+            end
+            if UserInputSvc:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputSvc:IsKeyDown(Enum.KeyCode.E) then
+                dir = dir - up
+            end
+        end)
 
-        -- Raycast вниз: обход склонов (Y = земля+8)
         if dir.Magnitude > 0 then
             dir = dir.Unit
-            -- Flatten-Y для горизонтального движения по склонам
-            local origin = hrp.Position
-            local result = Workspace:Raycast(origin, Vector3.new(0, -50, 0),
-                RaycastParams.new())
-            if result then
-                local groundY = result.Position.Y + 8
-                if origin.Y < groundY and dir.Y <= 0 then
-                    dir = Vector3.new(dir.X, 0, dir.Z)
-                    -- подъём к groundY
-                    local liftDir = Vector3.new(dir.X, math.clamp((groundY - origin.Y) / 8, 0, 1), dir.Z)
-                    if liftDir.Magnitude > 0 then dir = liftDir.Unit end
+            -- Raycast: обход склонов Y = земля+8
+            pcall(function()
+                local origin = hrp.Position
+                local rp = RaycastParams.new()
+                local result = Workspace:Raycast(origin, Vector3.new(0, -50, 0), rp)
+                if result then
+                    local groundY = result.Position.Y + 8
+                    if origin.Y < groundY and dir.Y <= 0 then
+                        local lift = math.clamp((groundY - origin.Y) / 8, 0, 1)
+                        local ld = Vector3.new(dir.X, lift, dir.Z)
+                        if ld.Magnitude > 0 then dir = ld.Unit end
+                    end
                 end
-            end
-            flyLV.VectorVelocity = dir * spd
+            end)
+            setFlyVelocity(dir * spd)
         else
-            flyLV.VectorVelocity = Vector3.zero
+            setFlyVelocity(Vector3.zero)
         end
     end)
 end
 
 local function teardownFly()
-    if flyConn  then pcall(function() flyConn:Disconnect()  end); flyConn  = nil end
-    if flyLV    then pcall(function() flyLV:Destroy()        end); flyLV    = nil end
-    if flyAtt   then pcall(function() flyAtt:Destroy()       end); flyAtt   = nil end
+    pcall(function() if flyConn then flyConn:Disconnect() end end); flyConn = nil
+    pcall(function() if flyLV   then flyLV:Destroy()      end end); flyLV   = nil
+    pcall(function() if flyAtt  then flyAtt:Destroy()     end end); flyAtt  = nil
 end
 
 -- FlyMode state watcher
@@ -1425,25 +1535,46 @@ local SAFE_APPROACH_SPD = 60 -- ст/с сближение (rubberbanding safe)
 local kaAtt = nil
 local kaLV  = nil
 
+local function setKaVelocity(vel)
+    if not kaLV then return end
+    pcall(function()
+        if FLY_MODE == "lv" then
+            kaLV.VectorVelocity = vel
+        elseif FLY_MODE == "bv" then
+            kaLV.Velocity = vel
+        end
+    end)
+end
+
 local function ensureKaPhysics(hrp)
     if kaLV and kaLV.Parent then return end
     pcall(function() if kaAtt then kaAtt:Destroy() end end)
     pcall(function() if kaLV  then kaLV:Destroy()  end end)
-    kaAtt = Instance.new("Attachment", hrp)
-    kaLV  = Instance.new("LinearVelocity")
-    kaLV.MaxForce      = math.huge
-    kaLV.Attachment0   = kaAtt
-    kaLV.RelativeTo    = Enum.ActuatorRelativeTo.World
-    kaLV.VectorVelocity = Vector3.zero
-    kaLV.Parent        = hrp
+    kaAtt = nil; kaLV = nil
+
+    if FLY_MODE == "lv" then
+        pcall(function()
+            kaAtt = Instance.new("Attachment", hrp)
+            kaLV  = Instance.new("LinearVelocity")
+            kaLV.MaxForce       = math.huge
+            kaLV.Attachment0    = kaAtt
+            kaLV.RelativeTo     = Enum.ActuatorRelativeTo.World
+            kaLV.VectorVelocity = Vector3.zero
+            kaLV.Parent         = hrp
+        end)
+    elseif FLY_MODE == "bv" then
+        pcall(function()
+            kaLV = Instance.new("BodyVelocity")
+            kaLV.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+            kaLV.Velocity = Vector3.zero
+            kaLV.Parent   = hrp
+        end)
+    end
 end
 
 local function tickKillAura()
     if not State.KillAura then
-        -- Стоп если выключили
-        if kaLV and kaLV.Parent then
-            pcall(function() kaLV.VectorVelocity = Vector3.zero end)
-        end
+        setKaVelocity(Vector3.zero)
         return
     end
 
@@ -1451,9 +1582,7 @@ local function tickKillAura()
     local char = getChar(); if not char then return end
     local target = getNearestNpc(State.KillAuraRange)
     if not target then
-        if kaLV and kaLV.Parent then
-            pcall(function() kaLV.VectorVelocity = Vector3.zero end)
-        end
+        setKaVelocity(Vector3.zero)
         return
     end
 
@@ -1483,10 +1612,10 @@ local function tickKillAura()
         if dist > BITE_DIST then
             local dir = (targetPos - myPos)
             if dir.Magnitude > 0 then
-                kaLV.VectorVelocity = dir.Unit * SAFE_APPROACH_SPD
+                setKaVelocity(dir.Unit * SAFE_APPROACH_SPD)
             end
         else
-            kaLV.VectorVelocity = Vector3.zero
+            setKaVelocity(Vector3.zero)
         end
     end
 
@@ -1528,8 +1657,8 @@ Conn(RunService.Heartbeat, function()
     if now == kaWasOn then return end
     kaWasOn = now
     if not now then
+        setKaVelocity(Vector3.zero)
         pcall(function()
-            if kaLV and kaLV.Parent then kaLV.VectorVelocity = Vector3.zero end
             local cam = Workspace.CurrentCamera
             if cam.CameraType == Enum.CameraType.Scriptable then
                 cam.CameraType = Enum.CameraType.Custom
@@ -2016,7 +2145,7 @@ local function Unload()
     -- Fly teardown
     teardownFly()
     -- KillAura physics teardown
-    pcall(function() if kaLV and kaLV.Parent then kaLV.VectorVelocity = Vector3.zero end end)
+    setKaVelocity(Vector3.zero)
     pcall(function() if kaLV  then kaLV:Destroy()  end end)
     pcall(function() if kaAtt then kaAtt:Destroy() end end)
 
@@ -2025,13 +2154,15 @@ local function Unload()
     setBlur(false)
     pcall(function() Blur:Destroy() end)
     pcall(function() ScreenGui:Destroy() end)
-    if getgenv then
-        getgenv().FERAL_V9_LOADED = false
-        getgenv().FERAL_V9_UNLOAD = nil
-    end
+    pcall(function()
+        if _genv then
+            _genv.FERAL_V9_LOADED = false
+            _genv.FERAL_V9_UNLOAD = nil
+        end
+    end)
 end
 
-if getgenv then getgenv().FERAL_V9_UNLOAD = Unload end
+pcall(function() if _genv then _genv.FERAL_V9_UNLOAD = Unload end end)
 
 Conn(UserInputSvc.InputBegan, function(input, gp)
     if gp then return end
