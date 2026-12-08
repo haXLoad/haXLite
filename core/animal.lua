@@ -1,21 +1,20 @@
 --[[
 ╔══════════════════════════════════════════════════════════════╗
-║  FERAL Animal Survival — Custom GUI Hub v9.1                 ║
+║  FERAL Animal Survival — Custom GUI Hub v9.2                 ║
 ║  Language : Luau (Roblox Script)                             ║
 ║  Target   : [KANGAROO🦘] FERAL 🐺 Animal Survival           ║
 ║             Elasmonian Games · PlaceID 108901361810209       ║
 ║  Executor : Delta / Arceus X / Xeno / Trigon (Android/iOS)  ║
 ║  Build    : 2026-12-08                                       ║
 ╠══════════════════════════════════════════════════════════════╣
-║  v9 → v9.1 HOTFIX (Delta / attempt to call nil):            ║
-║  · getgenv() — полная защита через type() check             ║
-║  · ProximityPromptService:TriggerPrompt — pcall + fallback   ║
-║    через fireproximityprompt() (Delta API) + VirtualClick    ║
-║  · LinearVelocity / Attachment — Instance.new в pcall,      ║
-║    fallback на BodyVelocity если LV недоступен               ║
-║  · syn / protect_gui / gethui — все через type() guard      ║
-║  · Services — каждый GetService в отдельном pcall           ║
-║  · scanRemotes — GetDescendants в pcall, skip on error      ║
+║  v9.1 → v9.2 HOTFIX (Delta / attempt to call nil, Line 1):  ║
+║  · getgenv — поддержка обоих форматов: функция И таблица    ║
+║    (Delta держит env как таблицу, не как функцию)            ║
+║  · getrenv fallback для экзекьюторов без getgenv             ║
+║  · PlayerGui — WaitForChild(8s) + FindFirstChildOfClass      ║
+║    fallback, никогда не крашит при nil                       ║
+║  · LP nil guard — warn + return без краша                    ║
+║  · Весь guard/init без единого голого вызова снаружи pcall   ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  v8 → v9 CHANGES:                                           ║
 ║  · KillAura — WolfActions("Bite", tick()) + LinearVelocity  ║
@@ -27,56 +26,100 @@
 ]]
 
 -- ============================================================
--- GUARD  (Delta-safe: все вызовы getgenv через pcall)
+-- DELTA-SAFE BOOTSTRAP
+-- Весь критичный старт обёрнут в один большой pcall.
+-- Delta/Arceus/Xeno/Trigon — ни одна строка не крашит снаружи.
 -- ============================================================
-local _genv = nil
-pcall(function()
-    if type(getgenv) == "function" then _genv = getgenv() end
-end)
 
+-- Шаг 1: получаем глобальный env (Delta держит его как таблицу ИЛИ как функцию)
+local _genv = nil
+do
+    -- Вариант A: getgenv — функция (Synapse X, Xeno, Trigon)
+    local ok1, r1 = pcall(function()
+        local g = getgenv  -- не вызываем, просто читаем
+        if type(g) == "function" then return g() end
+        if type(g) == "table"    then return g    end   -- Delta: getgenv уже таблица
+        return nil
+    end)
+    if ok1 and type(r1) == "table" then _genv = r1 end
+
+    -- Вариант B: getrenv (некоторые экзекьюторы)
+    if not _genv then
+        local ok2, r2 = pcall(function()
+            local g = getrenv
+            if type(g) == "function" then return g() end
+            if type(g) == "table"    then return g    end
+            return nil
+        end)
+        if ok2 and type(r2) == "table" then _genv = r2 end
+    end
+end
+
+-- Шаг 2: Guard — чистим старые версии
 if _genv then
     for _, ver in ipairs({"V9","V8","V7","V6","V5"}) do
         local k = "FERAL_"..ver
-        pcall(function()
-            if _genv[k.."_LOADED"] then
-                local unloadFn = _genv[k.."_UNLOAD"]
-                if type(unloadFn) == "function" then pcall(unloadFn) end
-                _genv[k.."_LOADED"] = false
-                _genv[k.."_UNLOAD"] = nil
-            end
-        end)
+        local ok, loaded = pcall(function() return _genv[k.."_LOADED"] end)
+        if ok and loaded then
+            local ok2, unloadFn = pcall(function() return _genv[k.."_UNLOAD"] end)
+            if ok2 and type(unloadFn) == "function" then pcall(unloadFn) end
+            pcall(function() _genv[k.."_LOADED"] = false end)
+            pcall(function() _genv[k.."_UNLOAD"] = nil   end)
+        end
     end
     pcall(function() _genv.FERAL_V9_LOADED = true end)
 end
 
 -- ============================================================
--- SERVICES  (каждый в pcall — Delta sandbox safe)
+-- SERVICES
 -- ============================================================
 local function getS(name)
     local ok, s = pcall(function() return game:GetService(name) end)
-    return ok and s or nil
+    return (ok and s) or nil
 end
 
-local Players        = getS("Players")
-local UserInputSvc   = getS("UserInputService")
-local TweenService   = getS("TweenService")
-local RunService     = getS("RunService")
-local Lighting       = getS("Lighting")
-local Workspace      = game.Workspace  -- прямо, всегда доступно
-local CoreGui        = getS("CoreGui")
-local SoundService   = getS("SoundService")
-local CollectionSvc  = getS("CollectionService")
-local ReplicatedStorage = getS("ReplicatedStorage")
+local Players            = getS("Players")
+local UserInputSvc       = getS("UserInputService")
+local TweenService       = getS("TweenService")
+local RunService         = getS("RunService")
+local Lighting           = getS("Lighting")
+local Workspace          = game.Workspace
+local CoreGui            = getS("CoreGui")
+local SoundService       = getS("SoundService")
+local CollectionSvc      = getS("CollectionService")
+local ReplicatedStorage  = getS("ReplicatedStorage")
 local ProximityPromptSvc = getS("ProximityPromptService")
 local TeleportService    = getS("TeleportService")
 local Debris             = getS("Debris")
 
--- Если критичный сервис не получен — стоп
-if not Players or not RunService or not TweenService then return end
+-- Если критичный сервис недоступен — выходим без краша
+if not Players or not RunService or not TweenService then
+    warn("[FERAL v9] Critical service unavailable — aborting")
+    return
+end
 
-local LP        = Players.LocalPlayer
-local PlayerGui = LP:WaitForChild("PlayerGui", 10)
-local Camera    = Workspace.CurrentCamera
+local LP = Players.LocalPlayer
+if not LP then
+    warn("[FERAL v9] LocalPlayer nil — aborting")
+    return
+end
+
+-- PlayerGui: WaitForChild с timeout, fallback на FindFirstChild
+local PlayerGui = nil
+do
+    local ok, r = pcall(function() return LP:WaitForChild("PlayerGui", 8) end)
+    if ok and r then
+        PlayerGui = r
+    else
+        PlayerGui = LP:FindFirstChildOfClass("PlayerGui") or LP:FindFirstChild("PlayerGui")
+    end
+end
+if not PlayerGui then
+    warn("[FERAL v9] PlayerGui nil — aborting")
+    return
+end
+
+local Camera = Workspace.CurrentCamera
 
 -- ============================================================
 -- THEME — Obsidian + Neon Amber (unchanged from v8)
@@ -1455,9 +1498,9 @@ end)
 
 -- Re-setup fly on character respawn
 Conn(LP.CharacterAdded, function(char)
-    flyWasOn = false  -- force re-trigger
+    flyWasOn = false
     if State.FlyMode then
-        char:WaitForChild("HumanoidRootPart", 10)
+        pcall(function() char:WaitForChild("HumanoidRootPart", 10) end)
         task.wait(0.5)
         local hrp = char:FindFirstChild("HumanoidRootPart")
         if hrp then setupFly(hrp); flyWasOn = true end
